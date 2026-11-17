@@ -44,6 +44,18 @@ def main(cfg: DictConfig):
     run_name = cfg.logging.experiment_name
     run_group = cfg.logging.wandb.get("group")
     run_tags = list(cfg.logging.tags)
+
+    # Subsampled train set: own name, W&B group/tag and checkpoint directory, so the runs never
+    # overwrite the full-frame ones (added before the fold/seed suffixes, which build on it).
+    sub_cfg = cfg.data.get("train_subsampling", None)
+    sub_stride = int(sub_cfg.get("stride", 1)) if sub_cfg is not None else 1
+    if sub_stride > 1:
+        cfg.output_dir = f"{cfg.output_dir}/stride{sub_stride}"
+        run_name = f"{run_name}_stride{sub_stride}"
+        if run_group:
+            run_group = f"{run_group}_stride{sub_stride}"
+        run_tags += ["subsampled", f"stride:{sub_stride}"]
+
     if kfold_enabled:
         n_folds = int(split_cfg.get("n_folds", 4))
         if not 0 <= fold_index < n_folds:
@@ -159,6 +171,18 @@ def main(cfg: DictConfig):
 
         train_dataset, val_dataset, test_dataset = dataset.create_split(**split_kwargs)
         log_step(3, "Dataset split completed.")
+
+        # Optional temporal subsampling of the TRAIN set only (val/test untouched).
+        sub_cfg = cfg.data.get("train_subsampling", None)
+        if sub_cfg is not None and int(sub_cfg.get("stride", 1)) > 1:
+            from src.datasets.subsampling import subsample_train
+            train_dataset = subsample_train(
+                dataset,
+                train_dataset,
+                stride=int(sub_cfg.stride),
+                group_key=sub_cfg.get("group_key", "clip"),
+                offset=int(sub_cfg.get("offset", 0)),
+            )
 
         kfold_plan = getattr(dataset, "kfold_plan", None) if kfold_enabled else None
         if kfold_plan is not None:
