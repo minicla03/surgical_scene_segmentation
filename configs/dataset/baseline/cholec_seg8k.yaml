@@ -17,7 +17,7 @@ data:
   # Temporal subsampling of the TRAIN set only: 1 frame every `stride` inside each group.
   # stride=1 -> all frames (default). Override: data.train_subsampling.stride=25
   train_subsampling:
-    stride: 1
+    stride: 25
     group_key: clip     # clips are 80 consecutive frames (25 fps)
     offset: 0
 

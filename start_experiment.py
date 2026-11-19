@@ -273,7 +273,7 @@ def main(cfg: DictConfig):
         # 8. Optimizer, scheduler, loss
         # ==============================================================
         log_step(8, "Building optimizer, scheduler, loss...")
-        optimizer = instantiate(cfg.train.optimizer, params=model.parameters())
+        optimizer = instantiate(cfg.train.optimizer, params=[p for p in model.parameters() if p.requires_grad])
         scheduler = instantiate(cfg.train.scheduler, optimizer=optimizer)
         loss_fn = instantiate(cfg.train.loss)
         log_step(8, "Optimization components initialized.")

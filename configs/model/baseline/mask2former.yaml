@@ -23,4 +23,6 @@ architecture:
   _target_: src.models.mask2former_wrapper.Mask2FormerWrapper
   checkpoint: ${model.pretrained.checkpoint}
   pretrained: ${model.pretrained.enabled}
-  num_labels: ${data.num_classes} 
+  num_labels: ${data.num_classes}
+  num_queries: null              # null = checkpoint default (100); e.g. 20-50 to reduce capacity
+  freeze_backbone_stages: 0      # 0 = full fine-tuning; 1-3 = partial; 4 = whole Swin frozen (needs pretrained)

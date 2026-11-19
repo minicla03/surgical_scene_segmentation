@@ -14,14 +14,34 @@ class Mask2FormerWrapper(torch.nn.Module):
         checkpoint: Optional[str],
         num_labels: int,
         pretrained: bool = False,
+        num_queries: Optional[int] = None,
+        freeze_backbone_stages: int = 0,
     ):
+        """
+        Args:
+            num_queries: number of object queries. None keeps the checkpoint/default value (100).
+                Fewer queries keep the first ``num_queries`` rows of the (pretrained) query
+                embeddings, so nothing is re-initialised.
+            freeze_backbone_stages: Swin stages frozen, counted from the input (patch embedding
+                included). 0 = full fine-tuning (default), 4 = whole backbone frozen.
+                Requires pretrained weights: freezing a random backbone is meaningless.
+        """
         super().__init__()
         self.is_mask2former = True
         self.num_labels = num_labels
         self.checkpoint = checkpoint
         self.pretrained = pretrained
+        self.freeze_backbone_stages = int(freeze_backbone_stages or 0)
 
-        
+        if not 0 <= self.freeze_backbone_stages <= 4:
+            raise ValueError("freeze_backbone_stages must be in [0, 4]")
+        if self.freeze_backbone_stages > 0 and not (pretrained and checkpoint is not None):
+            raise ValueError(
+                "freeze_backbone_stages > 0 requires pretrained weights "
+                "(model.pretrained.enabled=true)."
+            )
+
+
         if self.pretrained and checkpoint is not None:
             self.model = Mask2FormerForUniversalSegmentation.from_pretrained(
                 checkpoint,
@@ -37,6 +57,45 @@ class Mask2FormerWrapper(torch.nn.Module):
         else:
             config = Mask2FormerConfig(num_labels=num_labels)
             self.model = Mask2FormerForUniversalSegmentation(config)
+
+        if num_queries is not None:
+            self._set_num_queries(int(num_queries))
+        self._freeze_backbone(self.freeze_backbone_stages)
+
+    def _set_num_queries(self, num_queries: int) -> None:
+        transformer = self.model.model.transformer_module
+        current = transformer.queries_features.num_embeddings
+        if num_queries == current:
+            return
+        if not 0 < num_queries < current:
+            raise ValueError(
+                f"num_queries must be in [1, {current}] (the model has {current}), got {num_queries}."
+            )
+        for name in ("queries_features", "queries_embedder"):
+            old = getattr(transformer, name)
+            new = torch.nn.Embedding(num_queries, old.embedding_dim)
+            new.weight.data.copy_(old.weight.data[:num_queries])
+            setattr(transformer, name, new)
+        self.model.config.num_queries = num_queries
+
+    def _freeze_backbone(self, stages: int) -> None:
+        """Freeze patch embedding + the first ``stages`` Swin stages."""
+        if stages <= 0:
+            return
+        encoder = self.model.model.pixel_level_module.encoder
+        prefixes = ["embeddings."]
+        for i in range(stages):
+            prefixes += [f"encoder.layers.{i}.", f"hidden_states_norms.stage{i + 1}."]
+        for name, param in encoder.named_parameters():
+            if name.startswith(tuple(prefixes)):
+                param.requires_grad = False
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        # Fully frozen backbone: keep it in eval mode (no stochastic depth / dropout noise).
+        if mode and self.freeze_backbone_stages >= 4:
+            self.model.model.pixel_level_module.encoder.eval()
+        return self
 
     def _build_targets(
         self, target: torch.Tensor
