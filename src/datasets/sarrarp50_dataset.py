@@ -19,9 +19,11 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         root/
         ├── train/
         │   ├── video_01/
-        │   │   ├── video_left.avi
+        │   │   ├── frames/                 (JPEG, one per mask, same stem)
+        │   │   │   ├── 000000060.jpg
+        │   │   │   └── ...
         │   │   └── segmentation/
-        │   │       ├── 000001.png
+        │   │       ├── 000000060.png
         │   │       └── ...
         │   ├── ...
         │
@@ -30,6 +32,10 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         │
         └── test/
             └── ...
+
+    The frames/ folders are produced once from the videos by
+    scripts/extract_sarrarp50_frames.py (reading frames by seeking in the .avi
+    is far too slow for training).
 
     The dataset is instantiated without a split. The official
     train/validation/test datasets are created through create_split().
@@ -118,11 +124,14 @@ class SARRARP50Dataset(BaseSegmentationDataset):
             raise RuntimeError(f"No video directories found in {split_root}")
 
         for video_dir in video_dirs:
-            video_path = video_dir / "video_left.avi"
             segmentation_dir = video_dir / "segmentation"
+            frames_dir = video_dir / "frames"
 
-            if not video_path.exists():
-                raise FileNotFoundError(f"Missing video file: {video_path}")
+            if not frames_dir.is_dir():
+                raise FileNotFoundError(
+                    f"Missing frames directory: {frames_dir}. "
+                    f"Run scripts/extract_sarrarp50_frames.py first."
+                )
 
             if not segmentation_dir.exists():
                 raise FileNotFoundError(f"Missing segmentation directory: {segmentation_dir}")
@@ -131,6 +140,15 @@ class SARRARP50Dataset(BaseSegmentationDataset):
                 raise NotADirectoryError(f"Segmentation path is not a directory: {segmentation_dir}")
 
             mask_paths = sorted(segmentation_dir.glob("*.png"))
+
+            # One listdir per video instead of one stat per frame (slow on network filesystems).
+            available_frames = {path.stem for path in frames_dir.glob("*.jpg")}
+            missing = [p.stem for p in mask_paths if p.stem not in available_frames]
+            if missing:
+                raise FileNotFoundError(
+                    f"{len(missing)} frames missing in {frames_dir} (e.g. {missing[0]}.jpg). "
+                    f"Run scripts/extract_sarrarp50_frames.py to complete the extraction."
+                )
 
             for mask_path in mask_paths:
                 try:
@@ -144,7 +162,7 @@ class SARRARP50Dataset(BaseSegmentationDataset):
                 self.samples.append({
                     "split": split,
                     "video": video_dir.name,
-                    "video_path": video_path,
+                    "frame_path": frames_dir / f"{mask_path.stem}.jpg",
                     "mask_path": mask_path,
                     "frame": frame_id,
                 })
@@ -153,48 +171,17 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         """Return the number of annotated frames."""
         return len(self.samples)
 
-    def _get_cap(self, video_path: Path) -> cv2.VideoCapture:
-        """
-        Return a cached VideoCapture for the requested video.
-        Each DataLoader worker gets its own cache.
-        """
-        if not hasattr(self, "_cap_cache"):
-            self._cap_cache: dict[str, cv2.VideoCapture] = {}
-
-        key = str(video_path)
-
-        if key not in self._cap_cache:
-            cap = cv2.VideoCapture(key)
-            if not cap.isOpened():
-                raise RuntimeError(f"Unable to open video: {video_path}")
-            self._cap_cache[key] = cap
-
-        return self._cap_cache[key]
-
-    def __del__(self) -> None:
-        """Release cached VideoCapture objects."""
-        if hasattr(self, "_cap_cache"):
-            for cap in self._cap_cache.values():
-                try:
-                    cap.release()
-                except Exception:
-                    pass
-            self._cap_cache.clear()
-
     def _load_sample(self, index: int) -> Dict:
         """Load one RGB frame and its segmentation mask."""
         sample_info = self.samples[index]
 
-        video_path = sample_info["video_path"]
+        frame_path = sample_info["frame_path"]
         mask_path = sample_info["mask_path"]
         frame_id = sample_info["frame"]
 
-        cap = self._get_cap(video_path)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_id)
-
-        success, frame = cap.read()
-        if not success:
-            raise RuntimeError(f"Unable to read frame {frame_id} from {video_path}")
+        frame = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
+        if frame is None:
+            raise RuntimeError(f"Unable to read frame: {frame_path}")
 
         image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
@@ -208,13 +195,13 @@ class SARRARP50Dataset(BaseSegmentationDataset):
                 f"image={image.shape}, mask={mask.shape}"
             )
 
-        unique_values = np.unique(mask)
-        invalid_values = [
-            int(value) for value in unique_values
-            if int(value) < 0 or int(value) >= self.num_classes
-        ]
-
-        if invalid_values:
+        # The mask is uint8 (>= 0), so only the maximum needs checking; np.unique would sort the
+        # whole 1080p mask at every sample.
+        if mask.max() >= self.num_classes:
+            invalid_values = [
+                int(value) for value in np.unique(mask)
+                if int(value) >= self.num_classes
+            ]
             raise ValueError(
                 f"Invalid class IDs found in mask {mask_path}: {invalid_values}. "
                 f"Expected values in [0, {self.num_classes - 1}]."
