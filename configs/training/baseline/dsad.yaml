@@ -50,6 +50,10 @@ train:
 
 evaluation:
 
+  # HD95 during the training: every N epochs + every epoch that may be the last one
+  # (src/engine/trainer.py::_hd95_due). 0 = never. The final evaluation always computes it.
+  hd95_freq: 10
+
   metrics:
 
     dice:

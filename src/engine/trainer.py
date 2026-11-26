@@ -277,6 +277,24 @@ class Trainer:
         return loss_value, metrics, per_class
 
 
+    def _hd95_due(self, epoch: int) -> bool:
+        """Whether the validation of ``epoch`` computes HD95 during the training.
+
+        Every ``hd95_freq`` epochs, plus every epoch that may be the last one, so the HD95 curve
+        always ends at the stopping epoch:
+        * one more epoch without improvement triggers early stopping (if this epoch improves
+          instead, it is the new best: the HD95 is still useful);
+        * no later epoch is validated (``max_epochs`` reached with this ``eval_freq``).
+        ``hd95_freq = 0`` disables HD95 during the training altogether.
+        """
+        if self.hd95_freq <= 0:
+            return False
+        if epoch % self.hd95_freq == 0:
+            return True
+        if self.early_stopping_enabled and self.epochs_without_improvement + 1 >= self.patience:
+            return True
+        return epoch + self.eval_freq > self.max_epochs
+
     # Validation
     @torch.no_grad()
     def validate(
@@ -288,12 +306,12 @@ class Trainer:
     ) -> tuple[float, dict[str, float], dict[str, float], dict[str, torch.Tensor] | None]:
         """Evaluation pass on ``loader`` (default: the validation loader).
 
-        ``extra`` enables the expensive metrics (HD95); by default they run every
-        ``hd95_freq`` epochs. ``desc`` is the progress-bar label."""
+        ``extra`` enables the expensive metrics (HD95); by default they run on the epochs
+        chosen by ``_hd95_due``. ``desc`` is the progress-bar label."""
         loader = self.val_loader if loader is None else loader
 
         if extra is None:
-            extra = self.hd95_freq > 0 and epoch % self.hd95_freq == 0
+            extra = self._hd95_due(epoch)
 
         self.model.eval()
         self.metric_manager.reset()
