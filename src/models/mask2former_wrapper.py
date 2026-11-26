@@ -4,7 +4,23 @@ from typing import Optional
 
 import torch
 import torch.nn.functional as F
-from transformers import Mask2FormerConfig, Mask2FormerForUniversalSegmentation
+from transformers import Mask2FormerConfig, Mask2FormerForUniversalSegmentation, SwinConfig, SwinModel
+
+from src.models.pretrained_normalization import PRETRAINED_SOURCES
+
+# Swin hyper-parameters that must agree between the ImageNet backbone and the Mask2Former
+# architecture, otherwise the weights do not describe the same network.
+_SWIN_ARCH_KEYS = (
+    "embed_dim",
+    "depths",
+    "num_heads",
+    "window_size",
+    "patch_size",
+    "num_channels",
+    "mlp_ratio",
+    "qkv_bias",
+    "use_absolute_embeddings",
+)
 
 
 class Mask2FormerWrapper(torch.nn.Module):
@@ -14,11 +30,23 @@ class Mask2FormerWrapper(torch.nn.Module):
         checkpoint: Optional[str],
         num_labels: int,
         pretrained: bool = False,
+        pretrained_source: str = "ade20k",
+        backbone_checkpoint: Optional[str] = None,
         num_queries: Optional[int] = None,
         freeze_backbone_stages: int = 0,
     ):
         """
         Args:
+            checkpoint: Mask2Former checkpoint. It always defines the architecture; with
+                ``pretrained_source="ade20k"`` its weights are loaded as well.
+            pretrained: False = random initialisation (from scratch).
+            pretrained_source: with ``pretrained=True``:
+                ``"ade20k"``   -> whole model from ``checkpoint`` (backbone + pixel decoder +
+                                  transformer decoder); only the class head is re-initialised;
+                ``"imagenet"`` -> same architecture as ``checkpoint``, randomly initialised, with
+                                  only the Swin backbone loaded from ``backbone_checkpoint``.
+            backbone_checkpoint: ImageNet Swin checkpoint (required for ``"imagenet"``). Its Swin
+                hyper-parameters must match the backbone of ``checkpoint``.
             num_queries: number of object queries. None keeps the checkpoint/default value (100).
                 Fewer queries keep the first ``num_queries`` rows of the (pretrained) query
                 embeddings, so nothing is re-initialised.
@@ -31,6 +59,8 @@ class Mask2FormerWrapper(torch.nn.Module):
         self.num_labels = num_labels
         self.checkpoint = checkpoint
         self.pretrained = pretrained
+        self.pretrained_source = str(pretrained_source).lower()
+        self.backbone_checkpoint = backbone_checkpoint
         self.freeze_backbone_stages = int(freeze_backbone_stages or 0)
 
         if not 0 <= self.freeze_backbone_stages <= 4:
@@ -40,9 +70,20 @@ class Mask2FormerWrapper(torch.nn.Module):
                 "freeze_backbone_stages > 0 requires pretrained weights "
                 "(model.pretrained.enabled=true)."
             )
+        if pretrained:
+            if self.pretrained_source not in PRETRAINED_SOURCES:
+                raise ValueError(
+                    f"pretrained_source must be one of {PRETRAINED_SOURCES}, got '{pretrained_source}'."
+                )
+            if checkpoint is None:
+                raise ValueError("pretrained=True requires a Mask2Former checkpoint (architecture).")
+            if self.pretrained_source == "imagenet" and not backbone_checkpoint:
+                raise ValueError(
+                    "pretrained_source='imagenet' requires backbone_checkpoint "
+                    "(model.pretrained.backbone_checkpoint)."
+                )
 
-
-        if self.pretrained and checkpoint is not None:
+        if pretrained and self.pretrained_source == "ade20k":
             self.model = Mask2FormerForUniversalSegmentation.from_pretrained(
                 checkpoint,
                 num_labels=num_labels,
@@ -54,6 +95,8 @@ class Mask2FormerWrapper(torch.nn.Module):
                 num_labels=num_labels,
             )
             self.model = Mask2FormerForUniversalSegmentation(config)
+            if pretrained and self.pretrained_source == "imagenet":
+                self._load_imagenet_backbone(backbone_checkpoint)
         else:
             config = Mask2FormerConfig(num_labels=num_labels)
             self.model = Mask2FormerForUniversalSegmentation(config)
@@ -61,6 +104,45 @@ class Mask2FormerWrapper(torch.nn.Module):
         if num_queries is not None:
             self._set_num_queries(int(num_queries))
         self._freeze_backbone(self.freeze_backbone_stages)
+
+    def _load_imagenet_backbone(self, backbone_checkpoint: str) -> None:
+        """Copy the ImageNet Swin weights into the (randomly initialised) Mask2Former backbone.
+
+        Only the backbone is pretrained: the pixel decoder, the transformer decoder and the
+        per-stage output norms (``hidden_states_norms``, absent from a classification model)
+        keep their random initialisation. Any other missing/unexpected key is an error.
+        """
+        target_cfg = self.model.config.backbone_config
+        source_cfg = SwinConfig.from_pretrained(backbone_checkpoint)
+        mismatched = [
+            f"{key}: backbone={getattr(source_cfg, key, None)} vs mask2former={getattr(target_cfg, key, None)}"
+            for key in _SWIN_ARCH_KEYS
+            if getattr(source_cfg, key, None) != getattr(target_cfg, key, None)
+        ]
+        if mismatched:
+            raise ValueError(
+                f"{backbone_checkpoint} is not the same Swin as the Mask2Former backbone: "
+                + "; ".join(mismatched)
+            )
+
+        source = SwinModel.from_pretrained(backbone_checkpoint, add_pooling_layer=False)
+        # layernorm.* is the classification-head norm of SwinModel: Mask2Former does not use it.
+        state = {k: v for k, v in source.state_dict().items() if not k.startswith("layernorm.")}
+        encoder = self.model.model.pixel_level_module.encoder
+        result = encoder.load_state_dict(state, strict=False)
+
+        bad_missing = [k for k in result.missing_keys if not k.startswith("hidden_states_norms.")]
+        if bad_missing or result.unexpected_keys:
+            raise RuntimeError(
+                f"ImageNet backbone {backbone_checkpoint} does not fit the Mask2Former encoder: "
+                f"missing={bad_missing[:10]} unexpected={list(result.unexpected_keys)[:10]}"
+            )
+        print(
+            f"[Mask2Former] ImageNet backbone loaded from {backbone_checkpoint}: "
+            f"{len(state)} tensors; random init: pixel decoder, transformer decoder, "
+            f"{len(result.missing_keys)} hidden_states_norms tensors.",
+            flush=True,
+        )
 
     def _set_num_queries(self, num_queries: int) -> None:
         transformer = self.model.model.transformer_module

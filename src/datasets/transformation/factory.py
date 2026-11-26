@@ -10,6 +10,8 @@ import torch
 import torchvision.transforms.v2.functional as TF
 from monai.transforms import MapTransform, RandomizableTransform
 
+from src.models.pretrained_normalization import resolve_pretrained_normalization
+
 
 class RandColorJitterd(RandomizableTransform, MapTransform):
     """Color jitter (brightness, contrast, saturation, hue) driven by the MONAI random state.
@@ -88,16 +90,17 @@ class TransformFactory:
     def _build_pretrained_normalization(self) -> list:
         """Mean/std normalization, applied last and only when the model uses
         pretrained weights (model.pretrained.enabled) and
-        model.pretrained.normalization.enabled is true."""
-        model_cfg = self.config.get("model") or {}
-        pretrained = model_cfg.get("pretrained") or {}
-        norm = pretrained.get("normalization") or {}
+        model.pretrained.normalization.enabled is true.
 
-        if not (pretrained.get("enabled", False) and norm.get("enabled", False)):
+        The values come from the preprocessor_config.json of the weights actually loaded
+        (ADE20k Mask2Former or ImageNet backbone, see src/models/pretrained_normalization.py)."""
+        model_cfg = self.config.get("model") or {}
+        resolved = resolve_pretrained_normalization(model_cfg.get("pretrained") or {})
+        if resolved is None:
             return []
 
-        mean = np.asarray(list(norm["mean"]), dtype=np.float32).reshape(-1, 1, 1)
-        std = np.asarray(list(norm["std"]), dtype=np.float32).reshape(-1, 1, 1)
+        mean = np.asarray(resolved[0], dtype=np.float32).reshape(-1, 1, 1)
+        std = np.asarray(resolved[1], dtype=np.float32).reshape(-1, 1, 1)
         return [
             NormalizeIntensityd(
                 keys=["image"], subtrahend=mean, divisor=std, channel_wise=False, dtype=np.float32

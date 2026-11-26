@@ -10,19 +10,36 @@ implementation:
   repository: facebook/mask2former
 
 pretrained:
-  enabled: false
+  enabled: false                 # false = from scratch (source is ignored)
+  # ade20k   : whole Mask2Former (Swin + pixel decoder + transformer decoder) from `checkpoint`;
+  #            only the class head is re-initialised.
+  # imagenet : same architecture as `checkpoint`, random init, only the Swin backbone loaded
+  #            from `backbone_checkpoint`.
+  # Override: model.pretrained.enabled=true model.pretrained.source=imagenet
+  source: ade20k
+  # Defines the architecture in every mode (and the weights with source=ade20k).
   checkpoint: facebook/mask2former-swin-base-ade-semantic
+  # Swin-B, window 12, ImageNet-1k at 384: the initialisation of the ADE20k checkpoint above
+  # (the IN-21k-initialised one is the separate facebook/mask2former-swin-base-IN21k-ade-semantic,
+  # whose counterpart would be microsoft/swin-base-patch4-window12-384-in22k).
+  # Must have the same Swin hyper-parameters (checked when loading).
+  backbone_checkpoint: microsoft/swin-base-patch4-window12-384
   # Applied by TransformFactory only when pretrained.enabled=true.
-  # Input is first scaled to [0,1], then (x - mean) / std (ImageNet stats).
+  # Input is first scaled to [0,1], then (x - mean) / std with the values of the
+  # preprocessor_config.json of the weights in use (`checkpoint` for ade20k,
+  # `backbone_checkpoint` for imagenet). null = take them from the checkpoint; explicit values
+  # must agree with it (error otherwise). Both current checkpoints use the ImageNet statistics.
   normalization:
     enabled: true
-    mean: [0.485, 0.456, 0.406]
-    std: [0.229, 0.224, 0.225]
+    mean: null
+    std: null
 
 architecture:
   _target_: src.models.mask2former_wrapper.Mask2FormerWrapper
   checkpoint: ${model.pretrained.checkpoint}
   pretrained: ${model.pretrained.enabled}
+  pretrained_source: ${model.pretrained.source}
+  backbone_checkpoint: ${model.pretrained.backbone_checkpoint}
   num_labels: ${data.num_classes}
   num_queries: null              # null = checkpoint default (100); e.g. 20-50 to reduce capacity
   freeze_backbone_stages: 0      # 0 = full fine-tuning; 1-3 = partial; 4 = whole Swin frozen (needs pretrained)
