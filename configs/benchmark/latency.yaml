@@ -1,0 +1,65 @@
+# Inference latency / FPS benchmark (benchmark_inference.py).
+# Not a Hydra group of configs/config.yaml: loaded with OmegaConf, overridable from the CLI
+#   python benchmark_inference.py n_iters=200 datasets=[dsad]
+
+# Same input for every model and dataset (overrides preprocessing.image.size). [H, W]
+resolution: [384, 672]
+
+# "16-mixed" = autocast FP16, as in the training and in the validation of every model; "32" = FP32.
+precision: "16-mixed"
+cudnn_benchmark: true
+
+# Real frames of each dataset, decoded once and kept in RAM (decoding is NOT timed), cycled.
+n_frames: 100
+n_warmup: 100
+n_iters: 1000
+
+# Post-processing: upsample the label map back to the native frame size (nearest).
+restore_native_size: true
+
+seed: 42
+
+checkpoint:
+  # The latency does not depend on the weights; a trained checkpoint is loaded when it exists
+  # (first weights_best_*.pt under paths.checkpoint, i.e. /work/.../checkpoint/<dataset>/<model.name>).
+  # require=false: no checkpoint -> initial weights (same architecture), reported in the "weights" column.
+  require: false
+  prefer: null          # substring the checkpoint path must contain (e.g. "lr_1e-4"), null = any
+
+datasets:
+  - cholec_seg8k
+  - dsad
+  - sarrarp50
+
+models:
+  - key: unet
+    config: baseline/unet
+    overrides: []
+  - key: u_mamba
+    config: baseline/u_mamba
+    overrides: []
+  - key: mask2former_pretrained
+    config: baseline/mask2former
+    overrides:
+      - model.pretrained.enabled=true
+      - model.pretrained.source=ade20k
+      - model.name=Mask2Former-Pretrained
+
+output_dir: outputs/benchmark
+
+# Models with different Python environments (U-Mamba has its own conda env) run as separate
+# processes of the same job, on the same GPU, writing into the same run_dir:
+#   models_only=[unet,mask2former_pretrained] run_dir=<dir> env_tag=tesi_venv
+#   models_only=[u_mamba]                     run_dir=<dir> env_tag=umamba
+# Rows are appended to <run_dir>/results.json and the tables are rewritten in config order.
+models_only: null     # list of model keys, null = all
+run_dir: null         # null = <output_dir>/latency_<timestamp>
+env_tag: default      # label of the Python environment, stored per row
+
+# W&B, updated after every (dataset, model) row (src/benchmark/wandb_logger.py).
+# project / entity / default mode from configs/config.yaml (logging.wandb).
+wandb:
+  enabled: true
+  project: null       # null = configs/config.yaml (surgical_scene_segmentation)
+  mode: null         # null = configs/config.yaml (online); "offline" / "disabled"
+  run_id: null        # null = run_dir name (latency_<jobid>): all the processes of a job share ONE run
