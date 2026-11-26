@@ -433,6 +433,9 @@ class TestCheckpointAndResume:
             def log_artifact(self, artifact, aliases=None):
                 calls["log_artifact"].append((artifact, aliases))
 
+            def define_metric(self, *args, **kwargs):
+                pass
+
             def finish(self):
                 self.run = None
 
@@ -458,15 +461,17 @@ class TestCheckpointAndResume:
         assert calls["init"][0]["id"] == "m0sa4rfx"
         assert calls["init"][0]["resume"] == "must"
         assert "config" not in calls["init"][0]
-        assert calls["config_update"][0] == ({"train": {"max_epochs": 50}}, True)
+        assert calls["config_update"][0][0]["train"] == {"max_epochs": 50}
+        assert calls["config_update"][0][1] is True
 
         # Should skip wandb.log(metrics) without step when resumed=True
         logger.log_model_info(TinySegNet(), model_name="U-Net")
         assert len(calls["log"]) == 0
 
-        # Epoch logging resumes at step=18
+        # Epoch logging: no manual W&B step, `epoch` is the x-axis metric
         logger.log_epoch(epoch=18, train_metrics={"loss": 0.25}, val_metrics={"loss": 0.33})
-        assert calls["log"][0][1]["step"] == 18
+        assert "step" not in calls["log"][0][1]
+        assert calls["log"][0][0]["epoch"] == 18
         assert calls["log"][0][1]["commit"] is True
 
         # Checkpoint upload=False saves locally without log_artifact
@@ -531,3 +536,95 @@ class TestCheckpointAndResume:
             )
         assert resolve_checkpoint_dir(hydra_cfg) == Path("/work/tesi_cmininno/checkpoint/sarrarp50/U-Net")
 
+
+
+class RecordingLogger:
+    """Stands in for WandbLogger: records every checkpoint the Trainer asks to log."""
+
+    is_active = True
+    run_id = "fake-run"
+
+    def __init__(self):
+        self.checkpoints = []
+
+    def set_monitor(self, *args, **kwargs):
+        pass
+
+    def log_epoch(self, **kwargs):
+        pass
+
+    def log_checkpoint(self, checkpoint, checkpoint_path, name="model", aliases=None,
+                       upload_to_wandb=True, metadata=None):
+        atomic_torch_save(checkpoint, Path(checkpoint_path))
+        self.checkpoints.append({
+            "name": name, "path": Path(checkpoint_path), "aliases": aliases,
+            "upload": upload_to_wandb, "metadata": metadata or {}, "keys": set(checkpoint),
+        })
+
+
+class TestFinalWeights:
+    """Best and last weights: saved locally (overwriting) and uploaded to W&B once, at the end."""
+
+    def test_weights_of_best_and_last_epoch_are_saved_locally(self, tmp_path: Path):
+        trainer = _build_components(tmp_path, max_epochs=4)
+        results = trainer.fit()
+
+        best_w = torch.load(trainer.best_weights_path, weights_only=False)
+        last_w = torch.load(trainer.last_weights_path, weights_only=False)
+        best_ckpt = load_checkpoint_file(trainer.best_checkpoint_path)
+
+        # weights only: no optimizer / scheduler state
+        for payload in (best_w, last_w):
+            assert "model_state_dict" in payload and "optimizer_state_dict" not in payload
+        assert best_w["kind"] == "best" and last_w["kind"] == "last"
+        assert best_w["epoch"] == results["best_epoch"]
+        assert last_w["epoch"] == results["last_epoch"] == 4
+        # best = the weights of the best-epoch checkpoint; last = the weights the model holds at the end
+        for key, value in best_ckpt["model_state_dict"].items():
+            assert torch.equal(best_w["model_state_dict"][key], value.cpu())
+        for key, value in trainer.model.state_dict().items():
+            assert torch.equal(last_w["model_state_dict"][key], value.cpu())
+        assert trainer.best_weights_path.stat().st_size < trainer.best_checkpoint_path.stat().st_size
+
+    def test_weights_files_are_overwritten_by_a_new_training(self, tmp_path: Path):
+        _build_components(tmp_path, max_epochs=2).fit()
+        trainer = _build_components(tmp_path, max_epochs=3)
+        trainer.fit()
+        assert torch.load(trainer.last_weights_path, weights_only=False)["epoch"] == 3
+        assert len(list(tmp_path.glob("weights_*.pt"))) == 2          # overwritten, not accumulated
+
+    def test_wandb_upload_happens_once_at_the_end_and_only_for_weights(self, tmp_path: Path):
+        logger = RecordingLogger()
+        trainer = _build_components(tmp_path, max_epochs=4, logger=logger)
+        trainer.upload_best_to_wandb = True
+        trainer.upload_last_to_wandb = True
+        trainer.fit()
+
+        uploads = [c for c in logger.checkpoints if c["upload"]]
+        assert sorted(c["name"].rsplit("_", 1)[1] for c in uploads) == ["best", "last"]   # exactly two
+        for c in uploads:
+            assert c["keys"] >= {"model_state_dict", "epoch"} and "optimizer_state_dict" not in c["keys"]
+            assert c["metadata"]["weights_only"] is True and c["aliases"][:2] == [c["metadata"]["kind"], "latest"]
+        # during the training the full checkpoints are written locally but never uploaded
+        assert all(not c["upload"] for c in logger.checkpoints if "optimizer_state_dict" in c["keys"])
+        assert any(c["path"] == trainer.best_checkpoint_path for c in logger.checkpoints)
+        assert any(c["path"] == trainer.last_checkpoint_path for c in logger.checkpoints)
+
+    def test_upload_flags_can_turn_the_wandb_upload_off(self, tmp_path: Path):
+        logger = RecordingLogger()
+        trainer = _build_components(tmp_path, max_epochs=3, logger=logger)   # flags are False in the test config
+        trainer.fit()
+        assert not [c for c in logger.checkpoints if c["upload"]]
+        assert trainer.best_weights_path.is_file() and trainer.last_weights_path.is_file()   # still saved locally
+
+    def test_artifact_name_carries_the_seed_for_seed_runs(self, tmp_path: Path):
+        trainer = _build_components(tmp_path, max_epochs=1)
+        assert trainer.artifact_base_name == "sarrarp50_U-Net_lr_1e-3"
+        cfg = OmegaConf.create({**OmegaConf.to_container(trainer.cfg), "experiment": {"seed": 43, "seed_runs": True}})
+        trainer2 = Trainer(
+            model=trainer.model, train_loader=trainer.train_loader, val_loader=trainer.val_loader,
+            optimizer=trainer.optimizer, scheduler=trainer.scheduler, loss_fn=trainer.loss_fn, scaler=None,
+            metric_manager=trainer.metric_manager, cfg=cfg, device=torch.device("cpu"), logger=None,
+            dataloader_generator=trainer.dataloader_generator,
+        )
+        assert trainer2.artifact_base_name == "sarrarp50_U-Net_lr_1e-3_seed43"
