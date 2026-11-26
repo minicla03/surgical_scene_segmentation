@@ -30,8 +30,6 @@ import torch
 from monai.metrics import HausdorffDistanceMetric
 from monai.networks.utils import one_hot
 
-from .atlas_metrics import SegmentationAPEvaluator
-
 ACCUMULATED_METRICS = ("dice_acc", "iou_acc")
 
 
@@ -63,10 +61,6 @@ class MetricManager:
         self.dataset_name = dataset_name
         self.class_names = class_names or {i: f"class_{i}" for i in range(num_classes)}
 
-        self.atlas_ap = (
-            SegmentationAPEvaluator() if dataset_name == "atlas120k" else None
-        )
-
         # metrics that are expensive and need special handling (HD95)
         self._distance_names = {
             name for name, metric in metrics.items() if isinstance(metric, HausdorffDistanceMetric)
@@ -84,8 +78,6 @@ class MetricManager:
     def names(self) -> list[str]:
         names = list(self.metrics)
         names.extend(ACCUMULATED_METRICS)
-        if self.atlas_ap is not None:
-            names.extend(["AP", "AP50", "AP75"])
         return names
 
     @property
@@ -95,8 +87,6 @@ class MetricManager:
     def reset(self) -> None:
         for metric in self.metrics.values():
             metric.reset()
-        if self.atlas_ap is not None:
-            self.atlas_ap = SegmentationAPEvaluator()
         self._num_updates = 0
         self._confusion.zero_()
         self._distance_gt_present = []
@@ -144,9 +134,6 @@ class MetricManager:
 
         self._num_updates += 1
 
-        if self.atlas_ap is not None:
-            self._update_atlas(predictions, targets)
-
     def _class_map(self, tensor: torch.Tensor) -> torch.Tensor:
         if tensor.ndim == 3:
             return tensor.unsqueeze(1).long()
@@ -174,13 +161,6 @@ class MetricManager:
         index = target[valid] * self.num_classes + pred[valid]
         counts = torch.bincount(index, minlength=self.num_classes**2)
         self._confusion += counts.reshape(self.num_classes, self.num_classes).cpu()
-
-    def _update_atlas(self, predictions: torch.Tensor, targets: torch.Tensor) -> None:
-        for pred, target in zip(predictions, targets):
-            self.atlas_ap.add_frame(
-                gt_mask=target[0].cpu().numpy(),
-                pred_mask=pred[0].cpu().numpy(),
-            )
 
     # ------------------------------------------------------------------
     # Accumulated Dice / IoU
@@ -279,9 +259,6 @@ class MetricManager:
         for name, values in self.accumulated_per_class().items():
             results[name] = float(values.nanmean().item()) if not values.isnan().all() else float("nan")
 
-        if self.atlas_ap is not None:
-            results.update(self.atlas_ap.evaluate())
-
         return results
 
     def compute_per_class(self) -> dict[str, float]:
@@ -342,10 +319,6 @@ class MetricManager:
     def _empty_metrics(self) -> dict[str, float]:
         results = {name: float("nan") for name in self.metrics if name not in self._distance_names}
         results.update({name: float("nan") for name in ACCUMULATED_METRICS})
-
-        if self.atlas_ap is not None:
-            results.update({"AP": float("nan"), "AP50": float("nan"), "AP75": float("nan")})
-
         return results
 
     def _add_nan_classes(self, results: dict[str, float], metric_name: str) -> None:
