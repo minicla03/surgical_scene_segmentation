@@ -10,6 +10,7 @@ import torch
 import torchvision.transforms.v2.functional as TF
 from monai.transforms import MapTransform, RandomizableTransform
 
+from src.metrics.metric_manager import ValidRegion
 from src.models.pretrained_normalization import resolve_pretrained_normalization
 
 
@@ -82,6 +83,33 @@ class TransformFactory:
         transforms = self._build_preprocessing()
         transforms.extend(self._build_pretrained_normalization())
         return Compose(transforms)
+
+    def valid_region(self) -> ValidRegion | None:
+        """Region of the padded tensors that holds the real (resized) frame.
+
+        None when the preprocessing adds no padding. Mirrors ``SpatialPadd`` with its default
+        symmetric method: ``diff // 2`` before, the rest after (checked in the tests against
+        the real transform).
+        """
+        preprocessing = self.config.get("preprocessing", {})
+        padding_cfg = preprocessing.get("padding", {})
+        size = (preprocessing.get("image", {}) or {}).get("size")
+        if not padding_cfg.get("enabled", False) or size is None:
+            return None
+
+        height, width = (int(v) for v in size)
+        divisor = int(padding_cfg.get("divisor", 16))
+        padded_height = ((height + divisor - 1) // divisor) * divisor
+        padded_width = ((width + divisor - 1) // divisor) * divisor
+        if (padded_height, padded_width) == (height, width):
+            return None
+        return ValidRegion(
+            padded_size=(padded_height, padded_width),
+            top=(padded_height - height) // 2,
+            left=(padded_width - width) // 2,
+            height=height,
+            width=width,
+        )
 
     # =========================================================
     # PRETRAINED NORMALIZATION

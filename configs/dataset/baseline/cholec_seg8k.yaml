@@ -50,7 +50,9 @@ data:
 preprocessing:
 
   image:
-    size: [240, 427]
+    # 240x432 instead of 240x427 (exact half of 480x854): divisible by 16, so no padding is
+    # added (padded pixels were labelled background and entered the metrics).
+    size: [240, 432]
     channel_first: true
     dtype: float32
     normalize: true

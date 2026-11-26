@@ -305,6 +305,8 @@ def main(cfg: DictConfig):
             evaluable_classes=(
                 kfold_plan.evaluable_classes(fold_index) if kfold_plan is not None else None
             ),
+            # padding added by the preprocessing never enters the metrics
+            valid_region=transform_factory.valid_region(),
         )
         log_step(10, "Metrics initialized.")
 

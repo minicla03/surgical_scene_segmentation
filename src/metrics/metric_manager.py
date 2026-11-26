@@ -17,6 +17,8 @@ Dice is excluded from the averages even when the model predicts them.
 Common rule: a class with no ground-truth pixels is N/A (NaN), never 0, and it is left out of
 every average. Classes flagged as not evaluable (``evaluable_classes``, e.g. a K-fold fold in
 which the class is missing from train or validation) are NaN as well.
+
+Padding added by the preprocessing (``valid_region``) is cropped away before every metric.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import math
 import re
 import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -31,6 +34,30 @@ from monai.metrics import HausdorffDistanceMetric
 from monai.networks.utils import one_hot
 
 ACCUMULATED_METRICS = ("dice_acc", "iou_acc")
+
+
+@dataclass(frozen=True)
+class ValidRegion:
+    """Region of the (padded) network input that holds the real frame.
+
+    Padding added by the preprocessing is not part of the frame: predictions and targets are
+    cropped to this region before any metric, so the padded pixels never count (they would
+    otherwise be free background pixels).
+    """
+
+    padded_size: tuple[int, int]   # (H, W) of the tensors the metrics receive
+    top: int
+    left: int
+    height: int
+    width: int
+
+    def crop(self, tensor: torch.Tensor) -> torch.Tensor:
+        if tuple(tensor.shape[-2:]) != tuple(self.padded_size):
+            raise ValueError(
+                f"Expected spatial size {tuple(self.padded_size)} (padded input), "
+                f"got {tuple(tensor.shape[-2:])}."
+            )
+        return tensor[..., self.top:self.top + self.height, self.left:self.left + self.width]
 
 
 class MetricManager:
@@ -41,15 +68,20 @@ class MetricManager:
         dataset_name: str | None = None,
         class_names: dict[int, str] | None = None,
         evaluable_classes: Sequence[bool] | None = None,
+        valid_region: ValidRegion | None = None,
     ) -> None:
         """
         ``evaluable_classes`` (length ``num_classes``) marks the classes that can be
         evaluated in this run (e.g. in a K-fold fold). The others are reported as NaN
         per class and excluded from the macro average.
+
+        ``valid_region``: when the preprocessing pads the frames, the region holding the real
+        frame; every metric is computed on it only (None = no padding, whole tensor).
         """
 
         self.metrics = metrics
         self.num_classes = num_classes
+        self.valid_region = valid_region
         self._eval_mask: torch.Tensor | None = None
         if evaluable_classes is not None:
             mask = torch.as_tensor([bool(v) for v in evaluable_classes], dtype=torch.bool)
@@ -105,6 +137,9 @@ class MetricManager:
         """
         predictions = self._class_map(predictions)
         targets = self._class_map(targets)
+        if self.valid_region is not None:
+            predictions = self.valid_region.crop(predictions)
+            targets = self.valid_region.crop(targets)
 
         self._update_confusion(predictions, targets)
 

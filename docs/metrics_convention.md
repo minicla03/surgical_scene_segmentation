@@ -9,8 +9,10 @@ nei config di training (`evaluation.metrics`). Nessun modello calcola metriche p
 1. Il modello produce punteggi per classe alla **risoluzione dell'input** (Mask2Former li riporta all'input con
    interpolazione bilineare; U-Net e U-Mamba producono già quella risoluzione).
 2. `argmax` sulle classi, poi one-hot. Il target è la maschera di classe alla stessa risoluzione.
-3. Tutte le metriche sono calcolate **alla risoluzione di preprocessing** (es. 240×427 per CholecSeg8k, con padding a 240×432; 384×480
+3. Tutte le metriche sono calcolate **alla risoluzione di preprocessing** (es. 240×432 per CholecSeg8k, senza padding; 384×480
    per DSAD; 384×672 per SAR-RARP50, 16:9 come i frame originali), non a quella originale dei frame. Le distanze (HD95) sono in **pixel**.
+   Se una config aggiunge padding (`preprocessing.padding`), predizione e maschera vengono ritagliate sulla regione
+   del frame prima di ogni metrica: i pixel di padding non entrano mai nelle metriche (`ValidRegion`).
 
 ## 2. Metriche
 
