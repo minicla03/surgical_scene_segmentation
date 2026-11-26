@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 
 from src.datasets.transformation.factory import TransformFactory
 from src.datasets.transformation.transform_dataset import TransformDataset
-from src.engine.tester import Tester
+from src.engine.evaluation import EvalTarget, check_split, run_final_evaluation
 from src.engine.trainer import Trainer
 from src.metrics.metric_manager import MetricManager
 from src.utils.checkpoint import format_lr_str, load_checkpoint_file, resolve_resume_context
@@ -170,6 +170,9 @@ def main(cfg: DictConfig):
             })
 
         train_dataset, val_dataset, test_dataset = dataset.create_split(**split_kwargs)
+        # Fail before any GPU time is spent: every experiment needs a held-out test set, and the
+        # three sets must not share frames or groups (videos / surgeries).
+        check_split(dataset, train_dataset, val_dataset, test_dataset, group_by=split_cfg.group_by)
         log_step(3, "Dataset split completed.")
 
         # Optional temporal subsampling of the TRAIN set only (val/test untouched).
@@ -345,56 +348,38 @@ def main(cfg: DictConfig):
         train_results = trainer.fit()
         log_step(12, "Training completed.")
 
-        # ==============================================================
-        # 13. Final evaluation with the full metric set (incl. HD95) on the validation set:
-        #     first the LAST weights, then the BEST checkpoint. These are the values reported
-        #     as final/last/* and final/best/* (identical protocol for every model).
-        # ==============================================================
-        # The test set (when the split has one, e.g. DSAD official) is evaluated with the same
-        # weights; keys final/test_last/* and final/test_best/*. Not supported together with the
-        # K-fold, where the evaluable classes of the test set would differ from the validation ones.
-        evaluate_test = test_loader is not None and kfold_plan is None
-        if test_loader is not None and not evaluate_test:
-            log_step(13, "Test set not evaluated with K-fold (evaluable classes differ from validation).")
-
-        def final_evaluation(tag: str) -> None:
-            targets = [("", "validation", val_loader)]
-            if evaluate_test:
-                targets.append(("test_", "test", test_loader))
-            for prefix, name, loader in targets:
-                if loader is None:
-                    continue
-                log_step(13, f"Final evaluation ({tag} weights, {name} set, all metrics)...")
-                loss, metrics_out, per_class_out, _ = trainer.validate(
-                    max(trainer.last_epoch, 1), extra=True, loader=loader
-                )
-                metrics_out["loss"] = loss
-                train_results[f"{prefix}{tag}_metrics"] = metrics_out
-                train_results[f"{prefix}{tag}_per_class"] = per_class_out
-
-        final_evaluation("last")
-
-        log_step(13, "Loading best checkpoint...")
-        best_ckpt_path = Path(train_results["best_checkpoint"])
-        if best_ckpt_path.is_file():
-            checkpoint = load_checkpoint_file(best_ckpt_path)
-            model.load_state_dict(checkpoint["model_state_dict"])
-            log_step(13, f"Best checkpoint loaded from {best_ckpt_path}.")
-            final_evaluation("best")
-        else:
-            log_step(13, f"Best checkpoint not found at {best_ckpt_path}; keeping current weights.")
 
         # ==============================================================
-        # 14. Test results
+        # 13. Final evaluation with the full metric set (incl. HD95), first with the LAST weights,
+        #     then with the BEST checkpoint (chosen on the validation set only), on validation
+        #     (final/last/*, final/best/*) and on test (final/test_last/*, final/test_best/*).
+        #     The test set is used here and nowhere else. See src/engine/evaluation.py.
         # ==============================================================
-        # The test set is evaluated in step 13 (final_evaluation): final/test_last/*, final/test_best/*.
-        test_results = {}
+        val_mask = kfold_plan.evaluable_classes(fold_index) if kfold_plan is not None else None
+        # K-fold: on the test set a class is evaluable when the fold's train set holds it (the
+        # test is the same for every fold; classes absent from the test ground truth are N/A).
+        test_mask = kfold_plan.train_classes(fold_index) if kfold_plan is not None else None
+        eval_targets = [
+            EvalTarget(prefix="", name="validation", loader=val_loader, evaluable_classes=val_mask),
+            EvalTarget(prefix="test_", name="test", loader=test_loader, evaluable_classes=test_mask),
+        ]
+        train_results.update(
+            run_final_evaluation(
+                trainer,
+                eval_targets,
+                # the trainer's own best path: fit() falls back to the last checkpoint when the
+                # best is missing, which would report the last weights as best
+                best_checkpoint_path=trainer.best_checkpoint_path,
+                logger=logger,
+                log=lambda message: log_step(13, message),
+            )
+        )
 
         # ==============================================================
         # 15. Final results
         # ==============================================================
         log_step(15, "Logging final results...")
-        logger.log_final_results(train_results, test_results)
+        logger.log_final_results(train_results)
         log_step(15, "Experiment completed.")
 
         # ==============================================================
@@ -412,9 +397,6 @@ def main(cfg: DictConfig):
                 for name, value in final_metrics.items():
                     print(f"{name:20s}: {value:.4f}", flush=True)
                 print("=" * 60, flush=True)
-
-        if not any(train_results.get(f"test_{tag}_metrics") for tag in ("best", "last")):
-            print("TEST EVALUATION NOT AVAILABLE", flush=True)
 
         print("=" * 60, flush=True)
 

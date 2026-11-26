@@ -86,9 +86,14 @@ riportare.
 
 Al termine del training di ogni run (un fold, oppure un seed sullo split ufficiale) si valutano il modello con i
 **pesi dell'ultima epoca** (`last`; con early stopping è l'epoca di arresto) e quello del **miglior checkpoint**
-(`best`, scelto sul `dice_acc`), calcolando **tutte** le metriche (HD95 compresa) sulla validation. Se lo split
-ha un **test** (DSAD ufficiale) gli stessi pesi sono valutati anche sul test. Chiavi: `final/last/*`, `final/best/*`,
-`final/test_last/*`, `final/test_best/*`, `final/*_per_class/*`, `final/best_epoch`, `final/last_epoch`.
+(`best`, scelto sul `dice_acc` della validation), calcolando **tutte** le metriche (HD95 compresa) sulla validation
+e sul **test**. Ogni esperimento deve avere un test set: `start_experiment.py` si ferma subito dopo lo split (prima
+del training) se manca, o se train / validation / test condividono frame o gruppi (video, interventi). Il test non
+entra mai nell'early stopping né nella scelta del best. Se il file del best checkpoint manca, i risultati `best` non
+vengono prodotti (i pesi `last` non sono mai riportati come best). Con il K-fold, sul test una classe è valutabile se
+è presente nel train del fold. Codice: `src/engine/evaluation.py`. Chiavi: `final/last/*`, `final/best/*`,
+`final/test_last/*`, `final/test_best/*`, `final/*_per_class/*`, `final/best_epoch`, `final/last_epoch`; per il test
+anche `qualitative/test_{last,best}` e `test/{last,best}/confusion_matrix`.
 
 Aggregazione (`cv_summary.py`): media e deviazione standard (ddof=1) dei valori dei soli run in cui la classe è
 valutabile, con il numero di run validi. Una classe mai valutabile ha 0 run validi e media N/A. Sui fold la deviazione

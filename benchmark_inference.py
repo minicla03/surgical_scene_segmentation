@@ -4,7 +4,7 @@ pre- and post-processing included. Median and 95th percentile.
     python benchmark_inference.py                              # configs/benchmark/latency.yaml
     python benchmark_inference.py n_iters=200 datasets=[dsad]  # OmegaConf dot-list overrides
 
-Independent of the Trainer / Tester: the models, the datasets and the normalization are built
+Independent of the Trainer: the models, the datasets and the normalization are built
 from the same Hydra configs used for training (configs/config.yaml + groups).
 Outputs in <output_dir>/latency_<timestamp>/: results.csv, results.md, results.json (with the
 environment and the raw per-frame latencies).

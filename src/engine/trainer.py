@@ -284,11 +284,12 @@ class Trainer:
         epoch: int,
         extra: bool | None = None,
         loader: torch.utils.data.DataLoader | None = None,
+        desc: str | None = None,
     ) -> tuple[float, dict[str, float], dict[str, float], dict[str, torch.Tensor] | None]:
         """Evaluation pass on ``loader`` (default: the validation loader).
 
         ``extra`` enables the expensive metrics (HD95); by default they run every
-        ``hd95_freq`` epochs."""
+        ``hd95_freq`` epochs. ``desc`` is the progress-bar label."""
         loader = self.val_loader if loader is None else loader
 
         if extra is None:
@@ -308,7 +309,7 @@ class Trainer:
 
         progress = tqdm(
             loader,
-            desc=f"Epoch {epoch} [Val]",
+            desc=desc or f"Epoch {epoch} [Val]",
             leave=False,
         )
 

@@ -91,6 +91,17 @@ class KFoldPlan:
         self._check_fold(fold_index)
         return self.evaluable_matrix()[fold_index]
 
+    def train_classes(self, fold_index: int) -> np.ndarray:
+        """(C,) bool: class c has pixels in the train groups of ``fold_index``.
+
+        These are the classes that can be evaluated on the held-out test set with the model
+        of that fold (a class absent from the test ground truth is N/A anyway).
+        """
+        self._check_fold(fold_index)
+        train = self._non_test()
+        train[list(self.val_folds[fold_index])] = False
+        return self.presence[train].any(0)
+
     def groups_for(self, fold_index: int) -> dict[str, list[str]]:
         """Group ids of train / validation / test for one fold."""
         self._check_fold(fold_index)

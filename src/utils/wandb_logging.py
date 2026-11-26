@@ -471,7 +471,6 @@ class WandbLogger:
     def log_final_results(
         self,
         train_results: dict[str, Any],
-        test_results: dict[str, Any],
     ) -> None:
         if not self.is_active:
             return
@@ -502,18 +501,6 @@ class WandbLogger:
 
         if "best_score" in train_results:
             summary["train/best_score"] = float(train_results["best_score"])
-
-        test_metrics = test_results.get("metrics", test_results)
-        if isinstance(test_metrics, dict):
-            for key, value in test_metrics.items():
-                if isinstance(value, (int, float, np.floating, np.integer)):
-                    summary[f"test/{key}"] = float(value)
-
-        test_per_class = test_results.get("per_class", {})
-        if isinstance(test_per_class, dict):
-            for key, value in test_per_class.items():
-                if isinstance(value, (int, float, np.floating, np.integer)):
-                    summary[per_class_log_key("test", key)] = float(value)
 
         if wandb.run is not None:
             for key, value in summary.items():
@@ -586,6 +573,39 @@ class WandbLogger:
         if payload:
             wandb.log(payload)
 
+    def log_final_test_artifacts(
+        self,
+        tag: str,
+        batch: dict[str, Any] | None,
+        class_labels: dict[int, str] | None = None,
+    ) -> None:
+        """Log the qualitative table and the confusion matrix of the final test pass.
+
+        ``tag`` is the weights used (``best`` / ``last``): keys ``qualitative/test_<tag>`` and
+        ``test/<tag>/confusion_matrix``.
+        """
+        if not self.is_active or batch is None:
+            return
+
+        payload: dict[str, Any] = {
+            f"qualitative/test_{tag}": self._build_qualitative_table(
+                images=batch["image"],
+                labels=batch["mask"],
+                predictions=batch["prediction"],
+                class_labels=class_labels or {},
+                scenario=f"test_{tag}",
+                epoch=None,
+                groups=batch.get("group"),
+                scores=batch.get("score"),
+                indices=batch.get("index"),
+            )
+        }
+        if batch.get("confusion_matrix") is not None:
+            payload[f"test/{tag}/confusion_matrix"] = wandb.Image(
+                confusion_matrix_image(batch["confusion_matrix"], class_labels)
+            )
+        wandb.log(payload)
+
     # Run management
     def finish(self) -> None:
         """Finish the current W&B run."""
@@ -593,22 +613,6 @@ class WandbLogger:
             wandb.finish()
             self.is_active = False
 
-
-    # Test results
-    def log_test_results(
-        self,
-        metrics: dict[str, float],
-        per_class: dict[str, float] | None = None,
-        commit: bool = True,
-    ) -> None:
-        if not self.is_active:
-            return
-
-        log_dict: dict[str, Any] = {f"test/{key}": value for key, value in metrics.items()}
-        for key, value in (per_class or {}).items():
-            log_dict[per_class_log_key("test", key)] = value
-
-        wandb.log(log_dict, commit=commit)
 
     # Epoch logging
     def log_epoch(

@@ -30,10 +30,11 @@ training sia in validation (leakage) e gonfierebbe le metriche. Per questo l'**u
 5. **Bilanciamento.** A parità di copertura (punto 3), i fold sono scelti in modo che la **quota di pixel delle classi
    popolose** (almeno l'1% dei pixel) in ogni validation resti vicina a quella del dataset, e che le validation
    abbiano dimensioni simili.
-6. **Test (opzionale).** `test_ratio > 0` tiene fuori dei video come test **prima** del K-fold, con priorità
-   train > validation > test: non garantisce di contenere tutte le classi. Oggi `test_ratio = 0`.
-7. **Riproducibilità.** I video sono ordinati per id prima dell'assegnazione: i fold dipendono solo da id dei video e
-   seed, non dall'ordine con cui il dataset li elenca.
+6. **Test.** `test_ratio > 0` tiene fuori dei video come test **prima** del K-fold, con priorità
+   train > validation > test: non garantisce di contenere tutte le classi. Il test è lo stesso per tutti i fold e
+   ogni fold lo valuta a fine training; una classe è valutabile sul test se è nel train del fold. Il test è
+   obbligatorio: con `test_ratio = 0` l'esperimento si ferma dopo lo split.
+7. **Riproducibilità.** I video sono ordinati per id prima dell'assegnazione: i fold dipendono solo da id dei video e seed, non dall'ordine con cui il dataset li elenca.
 
 Una classe è considerata presente in un video se ha **almeno un pixel** in almeno un frame (nessuna soglia minima).
 

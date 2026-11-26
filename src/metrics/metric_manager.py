@@ -83,13 +83,7 @@ class MetricManager:
         self.num_classes = num_classes
         self.valid_region = valid_region
         self._eval_mask: torch.Tensor | None = None
-        if evaluable_classes is not None:
-            mask = torch.as_tensor([bool(v) for v in evaluable_classes], dtype=torch.bool)
-            if mask.numel() != num_classes:
-                raise ValueError(
-                    f"evaluable_classes has {mask.numel()} entries, expected {num_classes}."
-                )
-            self._eval_mask = mask
+        self.set_evaluable_classes(evaluable_classes)
         self.dataset_name = dataset_name
         self.class_names = class_names or {i: f"class_{i}" for i in range(num_classes)}
 
@@ -111,6 +105,26 @@ class MetricManager:
         names = list(self.metrics)
         names.extend(ACCUMULATED_METRICS)
         return names
+
+    @property
+    def evaluable_classes(self) -> list[bool] | None:
+        return None if self._eval_mask is None else self._eval_mask.tolist()
+
+    def set_evaluable_classes(self, evaluable_classes: Sequence[bool] | None) -> None:
+        """Replace the evaluable-class mask (None = every class with ground truth is evaluated).
+
+        Used to evaluate sets with different evaluable classes (e.g. validation fold and test)
+        with the same manager. Takes effect on the next ``compute``.
+        """
+        if evaluable_classes is None:
+            self._eval_mask = None
+            return
+        mask = torch.as_tensor([bool(v) for v in evaluable_classes], dtype=torch.bool)
+        if mask.numel() != self.num_classes:
+            raise ValueError(
+                f"evaluable_classes has {mask.numel()} entries, expected {self.num_classes}."
+            )
+        self._eval_mask = mask
 
     @property
     def has_data(self) -> bool:
