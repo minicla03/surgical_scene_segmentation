@@ -221,3 +221,5 @@ __marimo__/
 
 wandb/
 outputs/
+# Slurm job logs
+logs/
