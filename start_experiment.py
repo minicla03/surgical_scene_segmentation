@@ -169,6 +169,10 @@ def main(cfg: DictConfig):
                 "balance_min_pixel_pct": split_cfg.get("balance_min_pixel_pct", 1.0),
             })
 
+        elif split_cfg.strategy == "official" and split_cfg.get("validation") is not None:
+            # official train / test without a validation (SAR-RARP50): carved out of train
+            split_kwargs["validation"] = OmegaConf.to_container(split_cfg.validation, resolve=True)
+
         train_dataset, val_dataset, test_dataset = dataset.create_split(**split_kwargs)
         # Fail before any GPU time is spent: every experiment needs a held-out test set, and the
         # three sets must not share frames or groups (videos / surgeries).

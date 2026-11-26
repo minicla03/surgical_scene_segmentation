@@ -313,9 +313,32 @@ def resolve_splits(dataset: Any, config: Any | None = None) -> dict[str, list[in
     """
     Resolve dataset splits.
     Priority:
+        0. Official split + validation carved out of train (``data.split.validation``,
+           SAR-RARP50): the same train / validation / test as the training.
         1. Existing split metadata.
         2. Splits generated from configuration.
     """
+    split_config = _get_split_config(config) if config is not None else None
+    validation = _config_get(split_config, "validation") if split_config is not None else None
+    if validation is not None and hasattr(dataset, "create_split"):
+        try:
+            from omegaconf import DictConfig, OmegaConf
+
+            if isinstance(validation, DictConfig):
+                validation = OmegaConf.to_container(validation, resolve=True)
+        except ImportError:
+            pass
+        train, val, test = dataset.create_split(
+            strategy=_config_get(split_config, "strategy", "official"),
+            group_by=_config_get(split_config, "group_by", "surgery"),
+            validation=dict(validation),
+        )
+        return {
+            "train": list(train.indices),
+            "validation": list(val.indices),
+            "test": list(test.indices) if test is not None else [],
+        }
+
     metadata_splits = _indices_by_split(dataset)
     if metadata_splits:
         return metadata_splits

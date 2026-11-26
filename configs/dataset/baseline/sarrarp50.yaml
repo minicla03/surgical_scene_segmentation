@@ -13,9 +13,21 @@ data:
   num_classes: 10
 
   split:
+    # official train (video_01 ... video_40) / test (test/, video_41 ... video_50)
     strategy: official
     stratified: false
-    group_by: video
+    # video_XX_1 and video_XX_2 are the same surgery: the surgery is the split unit
+    group_by: surgery
+    # No official validation: carved out of the training surgeries (src/datasets/holdout.py),
+    # balanced on the pixel share of every class. The plan is computed once and saved in
+    # split_dir (holdout_val<ratio%>_seed<seed>.json); every later run reuses it.
+    validation:
+      ratio: 0.2                  # fraction of the 40 training surgeries -> 8
+      seed: 42                    # split seed (not the training seed)
+      n_restarts: 50
+      balance_min_pixel_pct: 0.0  # 0 = balance every class, rare ones included
+      size_weight: 0.5
+      split_dir: ${paths.data}/SARRARP50/splits
 
 # ============================================================
 # PREPROCESSING

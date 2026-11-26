@@ -7,7 +7,7 @@ Metriche: [metrics_convention.md](metrics_convention.md).
 |---|---|---|
 | CholecSeg8k | K-fold per video (K = 4), nessuno split ufficiale | media ± dev. std. sui 4 fold |
 | DSAD | split ufficiale (train / validation / test) | media ± dev. std. su 3 seed |
-| SAR-RARP50 | split ufficiale (train / validation) | media ± dev. std. su 3 seed |
+| SAR-RARP50 | split ufficiale train / test, validation ricavata dal train (20% degli interventi) | media ± dev. std. su 3 seed |
 
 DSAD e SAR-RARP50 non usano la cross-validation: si tiene lo split degli autori, così i risultati sono confrontabili con quelli pubblicati, e la varianza si ricava da 3 seed di training (§6).
 
@@ -130,7 +130,29 @@ tag, group e cartella dei checkpoint distinti (§7).
   differenza da dichiarare quando si confrontano le deviazioni standard dei diversi dataset.
 - **DSAD**: spleen è presente solo in train (108 frame) e manca sia dalla validation sia dal test: è N/A in tutti i
   run. Oltre alla validation si valuta anche il **test** ufficiale (chiavi `final/test_last/*`, `final/test_best/*`).
-- **SAR-RARP50**: ha solo train e validation, tutte le classi sono presenti in validation.
+- **SAR-RARP50**: lo split ufficiale è train (video 1–40) / test (video 41–50, cartella `test/`). I run fatti prima
+  del 26/11/2026 usavano come validation la vecchia cartella `val/`, che conteneva il test: early stopping e best
+  checkpoint erano scelti sul test, quindi quei risultati non vanno usati. Ora:
+  - **test** = `test/` (video 41–50), mai usato durante il training. `val/`, se esiste accanto a `test/` (oggi è un
+    symlink), viene ignorata; viene letta come test solo se `test/` manca (vecchia struttura).
+  - **validation** = 20% degli interventi di train, `data.split.validation.ratio` nello YAML. L'unità è
+    l'**intervento** (`group_by: surgery`): `video_11/15/17/29_1` e `_2` sono lo stesso intervento e stanno
+    sempre insieme (40 interventi, 44 cartelle). Codice: [src/datasets/holdout.py](../src/datasets/holdout.py).
+  - **Criteri** (in ordine): 1) ogni classe presente in almeno 2 interventi è sia in train sia in validation;
+    2) la quota di pixel di **ogni** classe nella validation è vicina a quella su tutto il train (scostamento
+    relativo al quadrato, con lo stesso peso per tutte le classi: le classi rare, che pesano sul Dice macro, contano
+    quanto le popolose; `balance_min_pixel_pct: 0`), più un termine perché i frame in validation siano circa il 20%.
+    La ricerca è a scambi (validation ↔ train) da 50 partenze casuali deterministiche (seed 42, 43, ...).
+    Diversamente dal K-fold (§3), non c'è un vincolo 1/K sulla percentuale e si bilanciano anche le classi sotto
+    l'1% dei pixel, cioè tutte tranne Background, parti del tool e Thread.
+  - **Piano salvato** in `/work/tesi_cmininno/dataset/SARRARP50/splits/holdout_val20_seed42.json` (con le
+    tabelle dei pixel per intervento) e `.csv` (quote per classe). Lo crea
+    `scripts/make_sarrarp50_split.py` (circa 1,5 minuti); i training lo rileggono e falliscono se parametri o
+    interventi non coincidono. Con un altro `ratio` o `seed` si genera un altro file.
+  - **Risultato** (ratio 0.2, seed 42): validation = video 02, 13, 18, 19, 20, 24, 29 (_1 e _2), 33. Train: 32
+    interventi, 10439 frame; validation: 8 interventi, 2604 frame (20,0%); test: 10 video, 3252 frame. Scostamento
+    relativo della quota di pixel in validation: medio 1,7%, massimo 4,8% (Suturing needle); Catheter −1,1% (in 6
+    interventi di validation), Suction tool −0,7% (7), Clamps −0,4% (8). Tutte le 10 classi sono valutabili.
 
 ## 7. Nomi, metriche e aggregazione
 
