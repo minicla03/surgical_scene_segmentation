@@ -8,7 +8,7 @@ train:
   max_epochs: 50
   eval_freq: 1
 
-  num_workers: 4
+  num_workers: 8
   pin_memory: true
   persistent_workers: true
   multiprocessing_context: "spawn"
