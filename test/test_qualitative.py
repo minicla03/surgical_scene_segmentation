@@ -77,19 +77,6 @@ def test_sampler_selects_worst_best_random_across_batches():
     assert result["image"].shape[0] == len(indices)
 
 
-def test_confusion_matrix_counts_all_pixels():
-    images, masks, preds = _batch(4, wrong_from=1)
-    logits = torch.nn.functional.one_hot(preds, 3).permute(0, 3, 1, 2).float()
-    sampler = QualitativeSampler(num_classes=3)
-    sampler.update(images, masks, logits)
-    cm = sampler.confusion_matrix
-    assert cm.sum() == 4 * 8 * 8
-    expected = np.zeros((3, 3), dtype=np.int64)
-    for t, p in zip(masks.flatten().tolist(), preds.flatten().tolist()):
-        expected[t, p] += 1
-    assert (cm == expected).all()
-
-
 def test_small_dataset_has_no_duplicate_samples():
     images, masks, preds = _batch(3)
     logits = torch.nn.functional.one_hot(preds, 3).permute(0, 3, 1, 2).float()

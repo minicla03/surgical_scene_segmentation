@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import hydra
 import torch
@@ -14,7 +13,7 @@ from src.datasets.transformation.transform_dataset import TransformDataset
 from src.engine.evaluation import EvalTarget, check_split, run_final_evaluation
 from src.engine.trainer import Trainer
 from src.metrics.metric_manager import MetricManager
-from src.utils.checkpoint import format_lr_str, load_checkpoint_file, resolve_resume_context
+from src.utils.checkpoint import format_lr_str, resolve_resume_context
 from src.utils.repro import seed_worker, set_seed
 from src.utils.wandb_logging import WandbLogger
 
@@ -371,8 +370,6 @@ def main(cfg: DictConfig):
             run_final_evaluation(
                 trainer,
                 eval_targets,
-                # the trainer's own best path: fit() falls back to the last checkpoint when the
-                # best is missing, which would report the last weights as best
                 best_checkpoint_path=trainer.best_checkpoint_path,
                 logger=logger,
                 log=lambda message: log_step(13, message),

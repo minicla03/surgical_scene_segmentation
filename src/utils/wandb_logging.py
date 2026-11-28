@@ -205,52 +205,6 @@ class WandbLogger:
         """Alias for log_metrics."""
         self.log_metrics(metrics, step=step, commit=commit)
 
-    # Scenario / robustness evaluation
-    def log_scenario_metrics(
-        self,
-        scenario: str,
-        metrics: dict[str, float],
-        prefix: str = "test",
-    ) -> None:
-        if not self.is_active:
-            return
-
-        log_dict = {
-            f"{prefix}/stress/{scenario}/{name}": value
-            for name, value in metrics.items()
-        }
-        wandb.log(log_dict)
-
-    # Test results table
-    def log_results_table(
-        self,
-        results: dict[str, dict[str, float]],
-        table_name: str = "test/results",
-    ) -> None:
-        if not self.is_active or not results:
-            return
-
-        metric_names = sorted(
-            {
-                metric
-                for scenario_metrics in results.values()
-                for metric in scenario_metrics
-            }
-        )
-        columns = ["Scenario"] + metric_names
-        table = wandb.Table(columns=columns)
-
-        for scenario, scenario_metrics in results.items():
-            row = [scenario]
-            for metric in metric_names:
-                value = scenario_metrics.get(metric)
-                if isinstance(value, (float, np.floating)):
-                    value = round(float(value), 4)
-                row.append(value)
-            table.add_data(*row)
-
-        wandb.log({table_name: table})
-
     # Qualitative segmentation results
     def _build_qualitative_table(
         self,
@@ -323,60 +277,6 @@ class WandbLogger:
             )
 
         return table
-
-    def log_qualitative_masks(
-        self,
-        images: torch.Tensor,
-        labels: torch.Tensor,
-        predictions: torch.Tensor,
-        class_labels: dict[int, str],
-        scenario: str = "clean",
-        epoch: int | None = None,
-        max_samples: int | None = None,
-        table_name: str = "qualitative/segmentation",
-        groups: list[str] | None = None,
-        scores: list[float | None] | None = None,
-        indices: list[int] | None = None,
-    ) -> None:
-        """Add a qualitative table to the current W&B step (not committed)."""
-        if not self.is_active:
-            return
-
-        table = self._build_qualitative_table(
-            images, labels, predictions, class_labels, scenario, epoch,
-            max_samples, groups, scores, indices,
-        )
-        wandb.log({table_name: table}, commit=False)
-
-    def log_qualitative(
-        self,
-        images: torch.Tensor,
-        masks: torch.Tensor,
-        predictions: torch.Tensor,
-        class_labels: dict[int, str] | None = None,
-        epoch: int | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Alias/wrapper for log_qualitative_masks."""
-        self.log_qualitative_masks(
-            images=images,
-            labels=masks,
-            predictions=predictions,
-            class_labels=class_labels or {},
-            epoch=epoch,
-            **kwargs,
-        )
-
-    def log_confusion_matrix(
-        self,
-        confusion: np.ndarray,
-        class_labels: dict[int, str] | None = None,
-        key: str = "val/confusion_matrix",
-        commit: bool = False,
-    ) -> None:
-        if not self.is_active:
-            return
-        wandb.log({key: wandb.Image(confusion_matrix_image(confusion, class_labels))}, commit=commit)
 
     # Checkpoint
     def log_checkpoint(
@@ -459,13 +359,6 @@ class WandbLogger:
             image = image.squeeze(-1)
 
         return image
-
-    # Configuration
-    def log_config(self, config: dict[str, Any]) -> None:
-        if not self.is_active:
-            return
-
-        wandb.config.update(config, allow_val_change=True)
 
     # Final results
     def log_final_results(

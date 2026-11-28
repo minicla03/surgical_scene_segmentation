@@ -797,13 +797,6 @@ class Trainer:
                 class_labels=self.class_labels,
             )
 
-        best_ckpt_path = self.best_checkpoint_path
-        if not best_ckpt_path.exists():
-            if self.last_checkpoint_path.exists():
-                best_ckpt_path = self.last_checkpoint_path
-            elif self.resumed_from is not None and self.resumed_from.exists():
-                best_ckpt_path = self.resumed_from
-
         return {
             "history": self.history,
             "best_epoch": self.best_epoch,
@@ -815,6 +808,6 @@ class Trainer:
             "last_per_class": self.last_per_class,
             "stopped_early": self.stopped_early,
             "max_epochs": self.max_epochs,
-            "best_checkpoint": str(best_ckpt_path),
+            "best_checkpoint": str(self.best_checkpoint_path),
             "last_checkpoint": str(self.last_checkpoint_path),
         }

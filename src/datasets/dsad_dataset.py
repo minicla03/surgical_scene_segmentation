@@ -33,8 +33,8 @@ class DSADDataset(BaseSegmentationDataset):
         "test": "test.parquet",
     }
 
-    def __init__(self, root: str, variant: str = "single_organ", transform=None):
-        super().__init__(root=root, transform=transform)
+    def __init__(self, root: str, variant: str = "single_organ"):
+        super().__init__(root=root)
 
         if variant not in self.SUPPORTED_VARIANTS:
             raise ValueError(

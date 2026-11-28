@@ -11,7 +11,6 @@ import random
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-import numpy as np
 import torch
 
 
@@ -77,7 +76,6 @@ class QualitativeSampler:
 
     ``index`` is the position of the sample in the iteration order of the
     loader (equal to the dataset index when the loader does not shuffle).
-    Also accumulates a confusion matrix over all pixels seen.
     """
 
     def __init__(
@@ -100,7 +98,6 @@ class QualitativeSampler:
         self._worst: list[_Candidate] = []
         self._best: list[_Candidate] = []
         self._random: list[_Candidate] = []
-        self._confusion = torch.zeros(self.num_classes, self.num_classes, dtype=torch.long)
 
     @classmethod
     def from_config(cls, qualitative_cfg: Any, num_classes: int, seed: int = 0) -> "QualitativeSampler":
@@ -125,7 +122,6 @@ class QualitativeSampler:
         target = masks.squeeze(1).long() if masks.ndim == 4 else masks.long()
 
         scores = per_image_dice(pred, target, self.num_classes, self.exclude_classes).cpu()
-        self._update_confusion(pred, target)
 
         cache: dict[int, _Candidate] = {}
 
@@ -169,17 +165,6 @@ class QualitativeSampler:
 
         self._seen += pred.shape[0]
 
-    def _update_confusion(self, pred: torch.Tensor, target: torch.Tensor) -> None:
-        c = self.num_classes
-        valid = (target >= 0) & (target < c) & (pred >= 0) & (pred < c)
-        flat = (target[valid] * c + pred[valid]).flatten()
-        counts = torch.bincount(flat, minlength=c * c).reshape(c, c)
-        self._confusion += counts.cpu()
-
-    @property
-    def confusion_matrix(self) -> np.ndarray:
-        return self._confusion.numpy()
-
     def result(self) -> dict[str, Any] | None:
         """Return the selected samples (deduplicated: worst > best > random)."""
         taken: set[int] = set()
@@ -206,5 +191,4 @@ class QualitativeSampler:
             "group": [g for g, _ in selected],
             "score": [None if math.isnan(c.score) else c.score for _, c in selected],
             "index": [c.index for _, c in selected],
-            "confusion_matrix": self.confusion_matrix.copy(),
         }

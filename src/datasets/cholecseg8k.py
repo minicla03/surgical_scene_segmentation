@@ -49,8 +49,8 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
         5: 12,
     }
 
-    def __init__(self, root, transform=None):
-        super().__init__(root=root, transform=transform)
+    def __init__(self, root):
+        super().__init__(root=root)
 
         self.root = Path(root)
         if not self.root.exists():

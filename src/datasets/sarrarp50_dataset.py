@@ -73,10 +73,9 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         self,
         root: str,
         split: Optional[str] = None,
-        transform=None,
         preload_metadata: bool = True,
     ):
-        super().__init__(root=root, transform=transform)
+        super().__init__(root=root)
 
         self.root = Path(root)
         self.split = split
@@ -462,7 +461,3 @@ class SARRARP50Dataset(BaseSegmentationDataset):
     def _get_groups(self, indices: List[int]) -> List[str]:
         """Return unique surgery IDs for a set of samples."""
         return sorted({self.samples[index]["surgery"] for index in indices})
-
-    def _get_videos(self, indices: List[int]) -> List[str]:
-        """Return unique video IDs for a set of samples."""
-        return sorted({self.samples[index]["video"] for index in indices})
