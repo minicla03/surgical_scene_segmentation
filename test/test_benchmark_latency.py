@@ -20,10 +20,11 @@ class TinySegNet(torch.nn.Module):
         return self.conv(x)
 
 
-def _factory_image(frame: np.ndarray, size, padding: bool) -> np.ndarray:
+def _factory_image(frame: np.ndarray, size, padding: bool, interpolation: str = "bilinear") -> np.ndarray:
     cfg = OmegaConf.create({
         "preprocessing": {
-            "image": {"size": list(size), "channel_first": True, "dtype": "float32", "normalize": True},
+            "image": {"size": list(size), "channel_first": True, "dtype": "float32", "normalize": True,
+                      "interpolation": interpolation},
             "mask": {"channel_first": True, "dtype": "int64"},
             "padding": {"enabled": padding, "divisor": 16},
         },
@@ -35,15 +36,16 @@ def _factory_image(frame: np.ndarray, size, padding: bool) -> np.ndarray:
     return np.asarray(out)
 
 
+@pytest.mark.parametrize("interpolation", ["bilinear", "bicubic"])
 @pytest.mark.parametrize("size,padding", [((48, 80), False), ((40, 70), True)])
-def test_preprocess_matches_transform_factory(size, padding):
+def test_preprocess_matches_transform_factory(size, padding, interpolation):
     rng = np.random.default_rng(0)
     frame = rng.integers(0, 256, size=(61, 97, 3), dtype=np.uint8)
 
-    expected = _factory_image(frame, size, padding)
+    expected = _factory_image(frame, size, padding, interpolation)
     pipeline = InferencePipeline(
         TinySegNet(), torch.device("cpu"), resolution=size,
-        pad_divisor=16 if padding else None, precision="32",
+        pad_divisor=16 if padding else None, precision="32", interpolation=interpolation,
     )
     got = pipeline.preprocess(frame)[0].numpy()
 

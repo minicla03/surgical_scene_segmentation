@@ -3,7 +3,8 @@
 What is timed, for every frame (``InferencePipeline``):
 
     pre      RGB uint8 frame [H0, W0, 3] already in RAM (decoding excluded)
-             -> host-to-device copy -> float -> bilinear resize to the benchmark resolution
+             -> host-to-device copy -> float -> resize to the benchmark resolution
+                (preprocessing.image.interpolation: bilinear or bicubic, as in training)
              -> edge padding to a multiple of ``pad_divisor`` (if enabled)
              -> x / 255 -> (x - mean) / std (pretrained models only)
              Same operations, order and parameters as ``TransformFactory.build_test_transform``
@@ -80,6 +81,7 @@ class InferencePipeline:
         pad_divisor: Optional[int] = None,
         precision: str = "16-mixed",
         restore_native_size: bool = True,
+        interpolation: str = "bilinear",
     ):
         self.model = model.eval()
         self.device = device
@@ -88,6 +90,9 @@ class InferencePipeline:
         self.restore_native_size = bool(restore_native_size)
         self.precision = str(precision)
         self.is_mask2former = bool(getattr(model, "is_mask2former", False))
+        self.interpolation = str(interpolation).lower()
+        if self.interpolation not in {"bilinear", "bicubic"}:
+            raise ValueError(f"interpolation must be 'bilinear' or 'bicubic', got '{interpolation}'.")
 
         if pad_divisor:
             self.pad_h = _symmetric_pad(self.height, int(pad_divisor))
@@ -117,7 +122,7 @@ class InferencePipeline:
         """RGB uint8 [H0, W0, 3] -> normalized float32 [1, 3, H, W] on the device."""
         x = torch.from_numpy(frame).to(self.device)
         x = x.permute(2, 0, 1).unsqueeze(0).float()
-        x = F.interpolate(x, size=(self.height, self.width), mode="bilinear", align_corners=False)
+        x = F.interpolate(x, size=(self.height, self.width), mode=self.interpolation, align_corners=False)
         if self.has_padding:
             x = F.pad(x, (*self.pad_w, *self.pad_h), mode="replicate")
         if self.scale_to_unit:

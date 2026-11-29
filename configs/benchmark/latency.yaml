@@ -31,6 +31,8 @@ datasets:
   - dsad
   - sarrarp50
 
+# One entry per architecture: the latency does not depend on the pretrained weights
+# (ADE20K / ImageNet). Optional "datasets": run that model only on these (default: all).
 models:
   - key: unet
     config: baseline/unet
@@ -38,18 +40,22 @@ models:
   - key: u_mamba
     config: baseline/u_mamba
     overrides: []
-  - key: mask2former_pretrained
+  - key: mask2former_swin           # Swin-B
     config: baseline/mask2former
     overrides:
       - model.pretrained.enabled=true
-      - model.pretrained.source=ade20k
-      - model.name=Mask2Former-Pretrained
+      - model.name=Mask2Former-Pretrained   # name of the checkpoint folder
+  - key: mask2former_r50            # ResNet-50 (de Jong et al.), CholecSeg8k only
+    config: baseline/mask2former_r50
+    datasets: [cholec_seg8k]
+    overrides:
+      - +preprocessing.image.interpolation=bicubic  # its training resize (configs/dataset/dejong)
 
-output_dir: outputs/benchmark
+output_dir: docs/benchmark
 
 # Models with different Python environments (U-Mamba has its own conda env) run as separate
 # processes of the same job, on the same GPU, writing into the same run_dir:
-#   models_only=[unet,mask2former_pretrained] run_dir=<dir> env_tag=tesi_venv
+#   models_only=[unet,mask2former_swin,mask2former_r50] run_dir=<dir> env_tag=tesi_venv
 #   models_only=[u_mamba]                     run_dir=<dir> env_tag=umamba
 # Rows are appended to <run_dir>/results.json and the tables are rewritten in config order.
 models_only: null     # list of model keys, null = all

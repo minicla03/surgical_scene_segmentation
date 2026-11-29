@@ -125,6 +125,7 @@ def build_pipeline(cfg: DictConfig, bench: DictConfig, model, device) -> Inferen
         pad_divisor=int(padding.get("divisor", 16)) if padding.get("enabled", False) else None,
         precision=str(bench.precision),
         restore_native_size=bool(bench.restore_native_size),
+        interpolation=str(pre_cfg.image.get("interpolation", "bilinear")),
     )
 
 
@@ -290,6 +291,8 @@ def run_benchmarks(bench, specs, device, env, env_tag, out_dir, previous, envs, 
     for dataset in bench.datasets:
         frames = None
         for spec in specs:
+            if dataset not in (spec.get("datasets") or bench.datasets):
+                continue
             cfg = compose_experiment(dataset, spec, bench)
             if frames is None:
                 log(f"[{dataset}] loading {bench.n_frames} frames...")
