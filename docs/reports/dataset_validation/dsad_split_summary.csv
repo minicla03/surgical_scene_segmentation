@@ -1,0 +1,4 @@
+split,fold,part,samples,videos
+train,,train,863,15
+validation,,validation,202,3
+test,,test,365,5

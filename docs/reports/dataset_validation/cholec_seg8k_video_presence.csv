@@ -1,0 +1,157 @@
+split,fold,part,class_id,class,videos,total_videos,video_percentage,video_list,frames_per_video,top_video,top_video_pixel_share
+fold0/train,0,train,0,Background,11,11,100.0,video01;video09;video12;video17;video25;video26;video28;video35;video37;video43;video48,video01:1280;video09:240;video12:640;video17:320;video25:320;video26:320;video28:560;video35:240;video37:480;video43:720;video48:240,video01,16.517124094877836
+fold0/train,0,train,1,Abdominal Wall,10,11,90.9090909090909,video01;video09;video12;video17;video25;video26;video28;video37;video43;video48,video01:802;video09:240;video12:639;video17:320;video25:320;video26:303;video28:560;video37:480;video43:720;video48:240,video43,27.78511110056147
+fold0/train,0,train,2,Liver,11,11,100.0,video01;video09;video12;video17;video25;video26;video28;video35;video37;video43;video48,video01:1280;video09:240;video12:640;video17:320;video25:320;video26:320;video28:560;video35:240;video37:480;video43:720;video48:240,video01,40.47558907471335
+fold0/train,0,train,3,Gastrointestinal Tract,8,11,72.72727272727273,video01;video09;video12;video17;video25;video26;video28;video48,video01:381;video09:240;video12:556;video17:296;video25:320;video26:317;video28:501;video48:230,video26,24.78470285498025
+fold0/train,0,train,4,Fat,11,11,100.0,video01;video09;video12;video17;video25;video26;video28;video35;video37;video43;video48,video01:960;video09:240;video12:640;video17:320;video25:320;video26:319;video28:560;video35:240;video37:480;video43:720;video48:240,video43,18.45233656257785
+fold0/train,0,train,5,Grasper,10,11,90.9090909090909,video01;video12;video17;video25;video26;video28;video35;video37;video43;video48,video01:849;video12:577;video17:240;video25:320;video26:182;video28:326;video35:240;video37:480;video43:502;video48:240,video28,26.705736441985323
+fold0/train,0,train,6,Connective Tissue,2,11,18.181818181818183,video01;video12,video01:960;video12:640,video01,70.34742390737462
+fold0/train,0,train,7,Blood,1,11,9.090909090909092,video01,video01:692,video01,100.0
+fold0/train,0,train,8,Cystic Duct,3,11,27.272727272727273,video01;video12;video17,video01:244;video12:2;video17:2,video01,94.53285889261348
+fold0/train,0,train,9,L-hook Electrocautery,5,11,45.45454545454545,video01;video12;video17;video37;video48,video01:806;video12:558;video17:1;video37:106;video48:4,video01,66.3710100797784
+fold0/train,0,train,10,Gallbladder,10,11,90.9090909090909,video01;video12;video17;video25;video26;video28;video35;video37;video43;video48,video01:992;video12:624;video17:320;video25:320;video26:318;video28:183;video35:240;video37:479;video43:720;video48:219,video01,40.94230366770072
+fold0/train,0,train,11,Hepatic Vein,1,11,9.090909090909092,video12,video12:317,video12,100.0
+fold0/train,0,train,12,Liver Ligament,1,11,9.090909090909092,video09,video09:240,video09,100.0
+fold0/validation,0,validation,0,Background,2,2,100.0,video52;video55,video52:800;video55:240,video52,76.1570873994991
+fold0/validation,0,validation,1,Abdominal Wall,2,2,100.0,video52;video55,video52:800;video55:240,video52,93.97114280082315
+fold0/validation,0,validation,2,Liver,2,2,100.0,video52;video55,video52:800;video55:240,video52,64.89244211335202
+fold0/validation,0,validation,3,Gastrointestinal Tract,1,2,50.0,video55,video55:239,video55,100.0
+fold0/validation,0,validation,4,Fat,2,2,100.0,video52;video55,video52:800;video55:240,video52,87.03217373956134
+fold0/validation,0,validation,5,Grasper,2,2,100.0,video52;video55,video52:800;video55:240,video55,50.851786732352785
+fold0/validation,0,validation,6,Connective Tissue,0,2,0.0,,,,0.0
+fold0/validation,0,validation,7,Blood,0,2,0.0,,,,0.0
+fold0/validation,0,validation,8,Cystic Duct,0,2,0.0,,,,0.0
+fold0/validation,0,validation,9,L-hook Electrocautery,2,2,100.0,video52;video55,video52:240;video55:219,video55,50.5387014605268
+fold0/validation,0,validation,10,Gallbladder,2,2,100.0,video52;video55,video52:800;video55:240,video52,57.55605745301472
+fold0/validation,0,validation,11,Hepatic Vein,0,2,0.0,,,,0.0
+fold0/validation,0,validation,12,Liver Ligament,0,2,0.0,,,,0.0
+fold0/test,0,test,0,Background,4,4,100.0,video18;video20;video24;video27,video18:160;video20:160;video24:960;video27:400,video24,75.41263074228927
+fold0/test,0,test,1,Abdominal Wall,4,4,100.0,video18;video20;video24;video27,video18:151;video20:160;video24:880;video27:400,video24,56.74325471334183
+fold0/test,0,test,2,Liver,4,4,100.0,video18;video20;video24;video27,video18:160;video20:160;video24:960;video27:400,video24,47.7006491556724
+fold0/test,0,test,3,Gastrointestinal Tract,4,4,100.0,video18;video20;video24;video27,video18:79;video20:112;video24:887;video27:400,video24,78.08243128256689
+fold0/test,0,test,4,Fat,4,4,100.0,video18;video20;video24;video27,video18:160;video20:160;video24:711;video27:400,video24,45.330757647938576
+fold0/test,0,test,5,Grasper,4,4,100.0,video18;video20;video24;video27,video18:160;video20:160;video24:400;video27:304,video20,36.61986250493114
+fold0/test,0,test,6,Connective Tissue,0,4,0.0,,,,0.0
+fold0/test,0,test,7,Blood,0,4,0.0,,,,0.0
+fold0/test,0,test,8,Cystic Duct,0,4,0.0,,,,0.0
+fold0/test,0,test,9,L-hook Electrocautery,2,4,50.0,video18;video20,video18:160;video20:160,video18,67.67460662485931
+fold0/test,0,test,10,Gallbladder,4,4,100.0,video18;video20;video24;video27,video18:160;video20:160;video24:686;video27:400,video24,38.58091478424222
+fold0/test,0,test,11,Hepatic Vein,0,4,0.0,,,,0.0
+fold0/test,0,test,12,Liver Ligament,0,4,0.0,,,,0.0
+fold1/train,1,train,0,Background,12,12,100.0,video01;video09;video12;video17;video20;video27;video28;video35;video37;video43;video48;video55,video01:1280;video09:240;video12:640;video17:320;video20:160;video27:400;video28:560;video35:240;video37:480;video43:720;video48:240;video55:240,video01,16.821155326427075
+fold1/train,1,train,1,Abdominal Wall,11,12,91.66666666666667,video01;video09;video12;video17;video20;video27;video28;video37;video43;video48;video55,video01:802;video09:240;video12:639;video17:320;video20:160;video27:400;video28:560;video37:480;video43:720;video48:240;video55:240,video43,25.288597725405292
+fold1/train,1,train,2,Liver,12,12,100.0,video01;video09;video12;video17;video20;video27;video28;video35;video37;video43;video48;video55,video01:1280;video09:240;video12:640;video17:320;video20:160;video27:400;video28:560;video35:240;video37:480;video43:720;video48:240;video55:240,video01,40.73746001485746
+fold1/train,1,train,3,Gastrointestinal Tract,9,12,75.0,video01;video09;video12;video17;video20;video27;video28;video48;video55,video01:381;video09:240;video12:556;video17:296;video20:112;video27:400;video28:501;video48:230;video55:239,video55,24.038024113326138
+fold1/train,1,train,4,Fat,12,12,100.0,video01;video09;video12;video17;video20;video27;video28;video35;video37;video43;video48;video55,video01:960;video09:240;video12:640;video17:320;video20:160;video27:400;video28:560;video35:240;video37:480;video43:720;video48:240;video55:240,video43,17.816371383655834
+fold1/train,1,train,5,Grasper,11,12,91.66666666666667,video01;video12;video17;video20;video27;video28;video35;video37;video43;video48;video55,video01:849;video12:577;video17:240;video20:160;video27:304;video28:326;video35:240;video37:480;video43:502;video48:240;video55:240,video28,23.16808217156626
+fold1/train,1,train,6,Connective Tissue,2,12,16.666666666666668,video01;video12,video01:960;video12:640,video01,70.34742390737462
+fold1/train,1,train,7,Blood,1,12,8.333333333333334,video01,video01:692,video01,100.0
+fold1/train,1,train,8,Cystic Duct,3,12,25.0,video01;video12;video17,video01:244;video12:2;video17:2,video01,94.53285889261348
+fold1/train,1,train,9,L-hook Electrocautery,7,12,58.333333333333336,video01;video12;video17;video20;video37;video48;video55,video01:806;video12:558;video17:1;video20:160;video37:106;video48:4;video55:219,video01,52.439038851194155
+fold1/train,1,train,10,Gallbladder,11,12,91.66666666666667,video01;video12;video17;video20;video27;video28;video35;video37;video43;video48;video55,video01:992;video12:624;video17:320;video20:160;video27:400;video28:183;video35:240;video37:479;video43:720;video48:219;video55:240,video01,38.13738950284917
+fold1/train,1,train,11,Hepatic Vein,1,12,8.333333333333334,video12,video12:317,video12,100.0
+fold1/train,1,train,12,Liver Ligament,1,12,8.333333333333334,video09,video09:240,video09,100.0
+fold1/validation,1,validation,0,Background,2,2,100.0,video18;video24,video18:160;video24:960,video24,96.91499937067015
+fold1/validation,1,validation,1,Abdominal Wall,2,2,100.0,video18;video24,video18:151;video24:880,video24,98.57557141162295
+fold1/validation,1,validation,2,Liver,2,2,100.0,video18;video24,video18:160;video24:960,video24,68.49765737291177
+fold1/validation,1,validation,3,Gastrointestinal Tract,2,2,100.0,video18;video24,video18:79;video24:887,video24,96.95681900956355
+fold1/validation,1,validation,4,Fat,2,2,100.0,video18;video24,video18:160;video24:711,video24,79.67349583305948
+fold1/validation,1,validation,5,Grasper,2,2,100.0,video18;video24,video18:160;video24:400,video24,54.70516712272921
+fold1/validation,1,validation,6,Connective Tissue,0,2,0.0,,,,0.0
+fold1/validation,1,validation,7,Blood,0,2,0.0,,,,0.0
+fold1/validation,1,validation,8,Cystic Duct,0,2,0.0,,,,0.0
+fold1/validation,1,validation,9,L-hook Electrocautery,1,2,50.0,video18,video18:160,video18,100.0
+fold1/validation,1,validation,10,Gallbladder,2,2,100.0,video18;video24,video18:160;video24:686,video24,56.14294438809076
+fold1/validation,1,validation,11,Hepatic Vein,0,2,0.0,,,,0.0
+fold1/validation,1,validation,12,Liver Ligament,0,2,0.0,,,,0.0
+fold1/test,1,test,0,Background,3,3,100.0,video25;video26;video52,video25:320;video26:320;video52:800,video52,51.61896617504001
+fold1/test,1,test,1,Abdominal Wall,3,3,100.0,video25;video26;video52,video25:320;video26:303;video52:800,video52,73.58203266971319
+fold1/test,1,test,2,Liver,3,3,100.0,video25;video26;video52,video25:320;video26:320;video52:800,video26,42.19324326340875
+fold1/test,1,test,3,Gastrointestinal Tract,2,3,66.66666666666667,video25;video26,video25:320;video26:317,video26,88.82773888011076
+fold1/test,1,test,4,Fat,3,3,100.0,video25;video26;video52,video25:320;video26:319;video52:800,video52,56.17692882322882
+fold1/test,1,test,5,Grasper,3,3,100.0,video25;video26;video52,video25:320;video26:182;video52:800,video25,44.88258310724113
+fold1/test,1,test,6,Connective Tissue,0,3,0.0,,,,0.0
+fold1/test,1,test,7,Blood,0,3,0.0,,,,0.0
+fold1/test,1,test,8,Cystic Duct,0,3,0.0,,,,0.0
+fold1/test,1,test,9,L-hook Electrocautery,1,3,33.333333333333336,video52,video52:240,video52,100.0
+fold1/test,1,test,10,Gallbladder,3,3,100.0,video25;video26;video52,video25:320;video26:318;video52:800,video52,58.948866079266026
+fold1/test,1,test,11,Hepatic Vein,0,3,0.0,,,,0.0
+fold1/test,1,test,12,Liver Ligament,0,3,0.0,,,,0.0
+fold2/train,2,train,0,Background,11,11,100.0,video01;video09;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:1280;video09:240;video12:640;video17:320;video18:160;video20:160;video24:960;video25:320;video27:400;video28:560;video52:800,video24,25.8243671232333
+fold2/train,2,train,1,Abdominal Wall,11,11,100.0,video01;video09;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:802;video09:240;video12:639;video17:320;video18:151;video20:160;video24:880;video25:320;video27:400;video28:560;video52:800,video52,22.809344440094076
+fold2/train,2,train,2,Liver,11,11,100.0,video01;video09;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:1280;video09:240;video12:640;video17:320;video18:160;video20:160;video24:960;video25:320;video27:400;video28:560;video52:800,video01,39.69736573506917
+fold2/train,2,train,3,Gastrointestinal Tract,10,11,90.9090909090909,video01;video09;video12;video17;video18;video20;video24;video25;video27;video28,video01:381;video09:240;video12:556;video17:296;video18:79;video20:112;video24:887;video25:320;video27:400;video28:501,video24,24.941624423968207
+fold2/train,2,train,4,Fat,11,11,100.0,video01;video09;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:960;video09:240;video12:640;video17:320;video18:160;video20:160;video24:711;video25:320;video27:400;video28:560;video52:800,video28,16.969791977357293
+fold2/train,2,train,5,Grasper,10,11,90.9090909090909,video01;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:849;video12:577;video17:240;video18:160;video20:160;video24:400;video25:320;video27:304;video28:326;video52:800,video28,24.800133559180896
+fold2/train,2,train,6,Connective Tissue,2,11,18.181818181818183,video01;video12,video01:960;video12:640,video01,70.34742390737462
+fold2/train,2,train,7,Blood,1,11,9.090909090909092,video01,video01:692,video01,100.0
+fold2/train,2,train,8,Cystic Duct,3,11,27.272727272727273,video01;video12;video17,video01:244;video12:2;video17:2,video01,94.53285889261348
+fold2/train,2,train,9,L-hook Electrocautery,6,11,54.54545454545455,video01;video12;video17;video18;video20;video52,video01:806;video12:558;video17:1;video18:160;video20:160;video52:240,video01,46.60733133529613
+fold2/train,2,train,10,Gallbladder,10,11,90.9090909090909,video01;video12;video17;video18;video20;video24;video25;video27;video28;video52,video01:992;video12:624;video17:320;video18:160;video20:160;video24:686;video25:320;video27:400;video28:183;video52:800,video01,41.364317674829046
+fold2/train,2,train,11,Hepatic Vein,1,11,9.090909090909092,video12,video12:317,video12,100.0
+fold2/train,2,train,12,Liver Ligament,1,11,9.090909090909092,video09,video09:240,video09,100.0
+fold2/validation,2,validation,0,Background,2,2,100.0,video26;video37,video26:320;video37:480,video37,67.40375197052016
+fold2/validation,2,validation,1,Abdominal Wall,2,2,100.0,video26;video37,video26:303;video37:480,video37,68.31176273135097
+fold2/validation,2,validation,2,Liver,2,2,100.0,video26;video37,video26:320;video37:480,video26,69.00886991298358
+fold2/validation,2,validation,3,Gastrointestinal Tract,1,2,50.0,video26,video26:317,video26,100.0
+fold2/validation,2,validation,4,Fat,2,2,100.0,video26;video37,video26:319;video37:480,video37,69.83598388105014
+fold2/validation,2,validation,5,Grasper,2,2,100.0,video26;video37,video26:182;video37:480,video37,77.21767740339206
+fold2/validation,2,validation,6,Connective Tissue,0,2,0.0,,,,0.0
+fold2/validation,2,validation,7,Blood,0,2,0.0,,,,0.0
+fold2/validation,2,validation,8,Cystic Duct,0,2,0.0,,,,0.0
+fold2/validation,2,validation,9,L-hook Electrocautery,1,2,50.0,video37,video37:106,video37,100.0
+fold2/validation,2,validation,10,Gallbladder,2,2,100.0,video26;video37,video26:318;video37:479,video37,72.82485155817345
+fold2/validation,2,validation,11,Hepatic Vein,0,2,0.0,,,,0.0
+fold2/validation,2,validation,12,Liver Ligament,0,2,0.0,,,,0.0
+fold2/test,2,test,0,Background,4,4,100.0,video35;video43;video48;video55,video35:240;video43:720;video48:240;video55:240,video43,53.39579650271797
+fold2/test,2,test,1,Abdominal Wall,3,4,75.0,video43;video48;video55,video43:720;video48:240;video55:240,video43,81.91276680671702
+fold2/test,2,test,2,Liver,4,4,100.0,video35;video43;video48;video55,video35:240;video43:720;video48:240;video55:240,video35,44.00868906202666
+fold2/test,2,test,3,Gastrointestinal Tract,2,4,50.0,video48;video55,video48:230;video55:239,video55,84.21534820853931
+fold2/test,2,test,4,Fat,4,4,100.0,video35;video43;video48;video55,video35:240;video43:720;video48:240;video55:240,video43,58.94506851015133
+fold2/test,2,test,5,Grasper,4,4,100.0,video35;video43;video48;video55,video35:240;video43:502;video48:240;video55:240,video55,33.31951908795757
+fold2/test,2,test,6,Connective Tissue,0,4,0.0,,,,0.0
+fold2/test,2,test,7,Blood,0,4,0.0,,,,0.0
+fold2/test,2,test,8,Cystic Duct,0,4,0.0,,,,0.0
+fold2/test,2,test,9,L-hook Electrocautery,2,4,50.0,video48;video55,video48:4;video55:219,video55,99.99223868922114
+fold2/test,2,test,10,Gallbladder,4,4,100.0,video35;video43;video48;video55,video35:240;video43:720;video48:219;video55:240,video35,41.74837958008288
+fold2/test,2,test,11,Hepatic Vein,0,4,0.0,,,,0.0
+fold2/test,2,test,12,Liver Ligament,0,4,0.0,,,,0.0
+fold3/train,3,train,0,Background,12,12,100.0,video01;video09;video12;video18;video24;video25;video26;video27;video35;video48;video52;video55,video01:1280;video09:240;video12:640;video18:160;video24:960;video25:320;video26:320;video27:400;video35:240;video48:240;video52:800;video55:240,video24,24.21306973652127
+fold3/train,3,train,1,Abdominal Wall,11,12,91.66666666666667,video01;video09;video12;video18;video24;video25;video26;video27;video48;video52;video55,video01:802;video09:240;video12:639;video18:151;video24:880;video25:320;video26:303;video27:400;video48:240;video52:800;video55:240,video52,26.894173532185828
+fold3/train,3,train,2,Liver,12,12,100.0,video01;video09;video12;video18;video24;video25;video26;video27;video35;video48;video52;video55,video01:1280;video09:240;video12:640;video18:160;video24:960;video25:320;video26:320;video27:400;video35:240;video48:240;video52:800;video55:240,video01,36.50721055354668
+fold3/train,3,train,3,Gastrointestinal Tract,10,12,83.33333333333333,video01;video09;video12;video18;video24;video25;video26;video27;video48;video55,video01:381;video09:240;video12:556;video18:79;video24:887;video25:320;video26:317;video27:400;video48:230;video55:239,video24,19.004489059028817
+fold3/train,3,train,4,Fat,12,12,100.0,video01;video09;video12;video18;video24;video25;video26;video27;video35;video48;video52;video55,video01:960;video09:240;video12:640;video18:160;video24:711;video25:320;video26:319;video27:400;video35:240;video48:240;video52:800;video55:240,video52,16.4418220695957
+fold3/train,3,train,5,Grasper,11,12,91.66666666666667,video01;video12;video18;video24;video25;video26;video27;video35;video48;video52;video55,video01:849;video12:577;video18:160;video24:400;video25:320;video26:182;video27:304;video35:240;video48:240;video52:800;video55:240,video01,18.819199991581517
+fold3/train,3,train,6,Connective Tissue,2,12,16.666666666666668,video01;video12,video01:960;video12:640,video01,70.34742390737462
+fold3/train,3,train,7,Blood,1,12,8.333333333333334,video01,video01:692,video01,100.0
+fold3/train,3,train,8,Cystic Duct,2,12,16.666666666666668,video01;video12,video01:244;video12:2,video01,99.99974034831408
+fold3/train,3,train,9,L-hook Electrocautery,6,12,50.0,video01;video12;video18;video48;video52;video55,video01:806;video12:558;video18:160;video48:4;video52:240;video55:219,video01,45.49965800235196
+fold3/train,3,train,10,Gallbladder,11,12,91.66666666666667,video01;video12;video18;video24;video25;video26;video27;video35;video48;video52;video55,video01:992;video12:624;video18:160;video24:686;video25:320;video26:318;video27:400;video35:240;video48:219;video52:800;video55:240,video01,36.0773867814014
+fold3/train,3,train,11,Hepatic Vein,1,12,8.333333333333334,video12,video12:317,video12,100.0
+fold3/train,3,train,12,Liver Ligament,1,12,8.333333333333334,video09,video09:240,video09,100.0
+fold3/validation,3,validation,0,Background,2,2,100.0,video20;video43,video20:160;video43:720,video43,92.04499796957445
+fold3/validation,3,validation,1,Abdominal Wall,2,2,100.0,video20;video43,video20:160;video43:720,video43,92.10283949449267
+fold3/validation,3,validation,2,Liver,2,2,100.0,video20;video43,video20:160;video43:720,video43,52.87722198346009
+fold3/validation,3,validation,3,Gastrointestinal Tract,1,2,50.0,video20,video20:112,video20,100.0
+fold3/validation,3,validation,4,Fat,2,2,100.0,video20;video43,video20:160;video43:720,video43,86.88353906652642
+fold3/validation,3,validation,5,Grasper,2,2,100.0,video20;video43,video20:160;video43:502,video20,54.21752318954928
+fold3/validation,3,validation,6,Connective Tissue,0,2,0.0,,,,0.0
+fold3/validation,3,validation,7,Blood,0,2,0.0,,,,0.0
+fold3/validation,3,validation,8,Cystic Duct,0,2,0.0,,,,0.0
+fold3/validation,3,validation,9,L-hook Electrocautery,1,2,50.0,video20,video20:160,video20,100.0
+fold3/validation,3,validation,10,Gallbladder,2,2,100.0,video20;video43,video20:160;video43:720,video20,59.34700609327173
+fold3/validation,3,validation,11,Hepatic Vein,0,2,0.0,,,,0.0
+fold3/validation,3,validation,12,Liver Ligament,0,2,0.0,,,,0.0
+fold3/test,3,test,0,Background,3,3,100.0,video17;video28;video37,video17:320;video28:560;video37:480,video37,55.62139352682976
+fold3/test,3,test,1,Abdominal Wall,3,3,100.0,video17;video28;video37,video17:320;video28:560;video37:480,video28,45.80390685329422
+fold3/test,3,test,2,Liver,3,3,100.0,video17;video28;video37,video17:320;video28:560;video37:480,video28,55.97600223097474
+fold3/test,3,test,3,Gastrointestinal Tract,2,3,66.66666666666667,video17;video28,video17:296;video28:501,video28,69.29801358476531
+fold3/test,3,test,4,Fat,3,3,100.0,video17;video28;video37,video17:320;video28:560;video37:480,video28,50.34070533676103
+fold3/test,3,test,5,Grasper,3,3,100.0,video17;video28;video37,video17:240;video28:326;video37:480,video28,69.34316533634878
+fold3/test,3,test,6,Connective Tissue,0,3,0.0,,,,0.0
+fold3/test,3,test,7,Blood,0,3,0.0,,,,0.0
+fold3/test,3,test,8,Cystic Duct,1,3,33.333333333333336,video17,video17:2,video17,100.0
+fold3/test,3,test,9,L-hook Electrocautery,2,3,66.66666666666667,video17;video37,video17:1;video37:106,video37,99.98799046832427
+fold3/test,3,test,10,Gallbladder,3,3,100.0,video17;video28;video37,video17:320;video28:183;video37:479,video37,55.344726297386224
+fold3/test,3,test,11,Hepatic Vein,0,3,0.0,,,,0.0
+fold3/test,3,test,12,Liver Ligament,0,3,0.0,,,,0.0

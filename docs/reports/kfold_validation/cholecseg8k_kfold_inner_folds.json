@@ -23,6 +23,21 @@
     "video09",
     "video12"
   ],
+  "pin_exempt_classes": [],
+  "inner_validation": {
+    "n_groups": 2,
+    "seed": 42,
+    "n_restarts": 50,
+    "balance_min_pixel_pct": 0.0,
+    "size_weight": 0.5,
+    "ignore_classes": [
+      "Blood",
+      "Cystic Duct",
+      "Hepatic Vein",
+      "Liver Ligament"
+    ],
+    "distinct": true
+  },
   "test": [],
   "folds": [
     {
@@ -38,18 +53,29 @@
         "video35",
         "video37",
         "video43",
-        "video48",
+        "video48"
+      ],
+      "validation": [
         "video52",
         "video55"
       ],
-      "validation": [
+      "test": [
         "video18",
         "video20",
         "video24",
         "video27"
       ],
-      "test": [],
       "evaluable_classes": [
+        "Background",
+        "Abdominal Wall",
+        "Liver",
+        "Gastrointestinal Tract",
+        "Fat",
+        "Grasper",
+        "L-hook Electrocautery",
+        "Gallbladder"
+      ],
+      "test_evaluable_classes": [
         "Background",
         "Abdominal Wall",
         "Liver",
@@ -67,9 +93,7 @@
         "video09",
         "video12",
         "video17",
-        "video18",
         "video20",
-        "video24",
         "video27",
         "video28",
         "video35",
@@ -79,12 +103,25 @@
         "video55"
       ],
       "validation": [
+        "video18",
+        "video24"
+      ],
+      "test": [
         "video25",
         "video26",
         "video52"
       ],
-      "test": [],
       "evaluable_classes": [
+        "Background",
+        "Abdominal Wall",
+        "Liver",
+        "Gastrointestinal Tract",
+        "Fat",
+        "Grasper",
+        "L-hook Electrocautery",
+        "Gallbladder"
+      ],
+      "test_evaluable_classes": [
         "Background",
         "Abdominal Wall",
         "Liver",
@@ -106,20 +143,31 @@
         "video20",
         "video24",
         "video25",
-        "video26",
         "video27",
         "video28",
-        "video37",
         "video52"
       ],
       "validation": [
+        "video26",
+        "video37"
+      ],
+      "test": [
         "video35",
         "video43",
         "video48",
         "video55"
       ],
-      "test": [],
       "evaluable_classes": [
+        "Background",
+        "Abdominal Wall",
+        "Liver",
+        "Gastrointestinal Tract",
+        "Fat",
+        "Grasper",
+        "L-hook Electrocautery",
+        "Gallbladder"
+      ],
+      "test_evaluable_classes": [
         "Background",
         "Abdominal Wall",
         "Liver",
@@ -137,24 +185,35 @@
         "video09",
         "video12",
         "video18",
-        "video20",
         "video24",
         "video25",
         "video26",
         "video27",
         "video35",
-        "video43",
         "video48",
         "video52",
         "video55"
       ],
       "validation": [
+        "video20",
+        "video43"
+      ],
+      "test": [
         "video17",
         "video28",
         "video37"
       ],
-      "test": [],
       "evaluable_classes": [
+        "Background",
+        "Abdominal Wall",
+        "Liver",
+        "Gastrointestinal Tract",
+        "Fat",
+        "Grasper",
+        "L-hook Electrocautery",
+        "Gallbladder"
+      ],
+      "test_evaluable_classes": [
         "Background",
         "Abdominal Wall",
         "Liver",
