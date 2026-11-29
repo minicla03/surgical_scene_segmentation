@@ -47,7 +47,7 @@ def main() -> None:
     if not logger.enabled:
         raise SystemExit("W&B init failed (see the warning above).")
     for i, row in enumerate(rows):
-        logger.log_result(row, raw.get(f"{row['dataset']}/{row['model_key']}", {}), rows[: i + 1])
+        logger.log_result(row, raw.get(row["model_key"], {}), rows[: i + 1])
     logger.log_files(run_dir)
     logger.finish()
     print(f"Uploaded {len(rows)} rows from {run_dir}", flush=True)

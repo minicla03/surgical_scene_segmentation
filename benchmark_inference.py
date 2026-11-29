@@ -1,11 +1,12 @@
-"""Inference latency / FPS of every (dataset, model) pair on ONE GPU, batch 1, same resolution,
-pre- and post-processing included. Median and 95th percentile.
+"""Inference latency / FPS of every model on ONE GPU, batch 1, same resolution, pre- and
+post-processing included. Median and 95th percentile.
 
-    python benchmark_inference.py                              # configs/benchmark/latency.yaml
-    python benchmark_inference.py n_iters=200 datasets=[dsad]  # OmegaConf dot-list overrides
+    python benchmark_inference.py                                   # configs/benchmark/latency.yaml
+    python benchmark_inference.py n_iters=200 native_size=[1024,1280]  # OmegaConf dot-list overrides
 
-Independent of the Trainer: the models, the datasets and the normalization are built
-from the same Hydra configs used for training (configs/config.yaml + groups).
+Independent of the datasets: synthetic frames of size ``native_size``, ``num_classes`` output
+classes, no trained checkpoint (the latency does not depend on pixel values or weights).
+The models and their input normalization are built from the same Hydra configs used for training.
 Outputs in <output_dir>/latency_<timestamp>/: results.csv, results.md, results.json (with the
 environment and the raw per-frame latencies).
 """
@@ -18,7 +19,6 @@ import platform
 import socket
 import subprocess
 import sys
-import time
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -32,11 +32,13 @@ from omegaconf import DictConfig, OmegaConf
 from src.benchmark.latency import InferenceBenchmark, InferencePipeline
 from src.benchmark.wandb_logger import BenchmarkWandbLogger
 from src.models.pretrained_normalization import resolve_pretrained_normalization
-from src.utils.checkpoint import load_checkpoint_file
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_DIR = ROOT / "configs"
 BENCH_CONFIG = CONFIG_DIR / "benchmark" / "latency.yaml"
+# Hydra needs a dataset group to compose configs/config.yaml. Only its image preprocessing flags
+# are used (the same in every baseline dataset); num_classes and the sizes come from latency.yaml.
+CONFIG_TEMPLATE = "cholec_seg8k"
 
 
 def log(msg: str) -> None:
@@ -47,16 +49,17 @@ def log(msg: str) -> None:
 # CONFIG
 # =========================================================
 
-def compose_experiment(dataset: str, model_spec: DictConfig, bench: DictConfig) -> DictConfig:
+def compose_experiment(model_spec: DictConfig, bench: DictConfig) -> DictConfig:
     overrides = [
-        f"dataset=baseline/{dataset}",
-        f"training=baseline/{dataset}",
+        f"dataset=baseline/{CONFIG_TEMPLATE}",
+        f"training=baseline/{CONFIG_TEMPLATE}",
         f"model={model_spec.config}",
         *list(model_spec.get("overrides") or []),
     ]
     with initialize_config_dir(config_dir=str(CONFIG_DIR), version_base=None):
         cfg = compose(config_name="config", overrides=overrides)
     cfg.preprocessing.image.size = list(bench.resolution)
+    cfg.data.num_classes = int(bench.num_classes)
     return cfg
 
 
@@ -64,51 +67,21 @@ def compose_experiment(dataset: str, model_spec: DictConfig, bench: DictConfig) 
 # FRAMES / MODEL
 # =========================================================
 
-def load_frames(cfg: DictConfig, n_frames: int) -> list[np.ndarray]:
-    """n_frames evenly spaced RGB uint8 frames of the dataset, decoded once (not timed)."""
-    dataset = instantiate(cfg.data.dataset)
-    idx = np.unique(np.linspace(0, len(dataset) - 1, num=min(n_frames, len(dataset))).astype(int))
-    frames = []
-    for i in idx:
-        image = np.asarray(dataset[int(i)]["image"])
-        if image.ndim != 3 or image.shape[-1] != 3:
-            raise ValueError(f"Expected an RGB [H, W, 3] frame, got {image.shape}.")
-        frames.append(np.ascontiguousarray(image, dtype=np.uint8))
-    return frames
+def make_frames(bench: DictConfig) -> list[np.ndarray]:
+    """n_frames random RGB uint8 frames of size native_size (not timed)."""
+    rng = np.random.default_rng(int(bench.seed))
+    shape = (*[int(v) for v in bench.native_size], 3)
+    return [rng.integers(0, 256, size=shape, dtype=np.uint8) for _ in range(int(bench.n_frames))]
 
 
-def find_checkpoint(cfg: DictConfig, bench: DictConfig) -> Path | None:
-    root = Path(str(cfg.paths.checkpoint))
-    if not root.is_dir():
-        return None
-    candidates = sorted(root.rglob("weights_best_*.pt"))
-    prefer = bench.checkpoint.get("prefer")
-    if prefer:
-        candidates = [c for c in candidates if str(prefer) in str(c)]
-    return candidates[0] if candidates else None
-
-
-def build_model(cfg: DictConfig, bench: DictConfig, device: torch.device):
-    ckpt_path = find_checkpoint(cfg, bench)
-    if ckpt_path is None and bench.checkpoint.require:
-        raise FileNotFoundError(f"No weights_best_*.pt under {cfg.paths.checkpoint}")
-
+def build_model(cfg: DictConfig, bench: DictConfig, device: torch.device) -> torch.nn.Module:
     arch = cfg.model.architecture
-    if ckpt_path is not None and "pretrained" in arch:
-        # The trained weights replace everything: build the architecture only (no download of
-        # the ADE20k weights). The input normalization still follows model.pretrained.
+    if "pretrained" in arch:
+        # Architecture only: no pretrained weights to load. The input normalization still
+        # follows model.pretrained.
         arch.pretrained = False
-
     torch.manual_seed(int(bench.seed))
-    model = instantiate(arch)
-    if ckpt_path is not None:
-        checkpoint = load_checkpoint_file(ckpt_path)
-        state_dict = checkpoint.get("model_state_dict", checkpoint)
-        model.load_state_dict(state_dict)
-        weights = str(ckpt_path)
-    else:
-        weights = "init (no trained checkpoint found)"
-    return model.to(device).eval(), weights
+    return instantiate(arch).to(device).eval()
 
 
 def build_pipeline(cfg: DictConfig, bench: DictConfig, model, device) -> InferencePipeline:
@@ -171,10 +144,10 @@ def environment(device: torch.device) -> dict:
 # =========================================================
 
 COLUMNS = [
-    "dataset", "model", "num_classes", "params_M", "native_size", "input_size",
+    "model", "num_classes", "params_M", "native_size", "input_size",
     "median_ms", "p95_ms", "fps_median", "fps_p95", "mean_ms", "std_ms", "min_ms", "max_ms",
     "pre_median_ms", "forward_median_ms", "post_median_ms", "peak_memory_mb", "n",
-    "env", "host", "gpu", "weights",
+    "env", "host", "gpu",
 ]
 
 
@@ -190,12 +163,11 @@ def load_previous(out_dir: Path) -> dict:
 
 
 def merge_rows(previous: list[dict], new: list[dict], bench: DictConfig) -> list[dict]:
-    """New rows replace previous rows of the same (dataset, model key); config order."""
-    by_key = {(r["dataset"], r["model_key"]): r for r in previous}
-    by_key.update({(r["dataset"], r["model_key"]): r for r in new})
-    order = {(d, m.key): i for i, (d, m) in
-             enumerate((d, m) for d in bench.datasets for m in bench.models)}
-    return sorted(by_key.values(), key=lambda r: order.get((r["dataset"], r["model_key"]), 1e9))
+    """New rows replace previous rows of the same model key; config order."""
+    by_key = {r["model_key"]: r for r in previous}
+    by_key.update({r["model_key"]: r for r in new})
+    order = {m.key: i for i, m in enumerate(bench.models)}
+    return sorted(by_key.values(), key=lambda r: order.get(r["model_key"], 1e9))
 
 
 def write_outputs(out_dir: Path, rows: list[dict], raw: dict, envs: dict, bench: DictConfig) -> None:
@@ -206,12 +178,12 @@ def write_outputs(out_dir: Path, rows: list[dict], raw: dict, envs: dict, bench:
         writer.writerows(rows)
 
     md = [
-        "| Dataset | Model | Latency median (ms) | Latency p95 (ms) | FPS (median) | FPS (p95) | Params (M) | Env | GPU / host |",
-        "|---|---|---:|---:|---:|---:|---:|---|---|",
+        "| Model | Latency median (ms) | Latency p95 (ms) | FPS (median) | FPS (p95) | Params (M) | Env | GPU / host |",
+        "|---|---:|---:|---:|---:|---:|---|---|",
     ]
     for r in rows:
         md.append(
-            f"| {r['dataset']} | {r['model']} | {r['median_ms']:.2f} | {r['p95_ms']:.2f} | "
+            f"| {r['model']} | {r['median_ms']:.2f} | {r['p95_ms']:.2f} | "
             f"{r['fps_median']:.1f} | {r['fps_p95']:.1f} | {r['params_M']:.2f} | "
             f"{r['env']} | {r['gpu']} / {r['host']} |"
         )
@@ -288,56 +260,45 @@ def build_wandb_logger(bench: DictConfig, out_dir: Path, env_tag: str, env: dict
 
 
 def run_benchmarks(bench, specs, device, env, env_tag, out_dir, previous, envs, raw, rows, wandb_logger) -> None:
-    for dataset in bench.datasets:
-        frames = None
-        for spec in specs:
-            if dataset not in (spec.get("datasets") or bench.datasets):
-                continue
-            cfg = compose_experiment(dataset, spec, bench)
-            if frames is None:
-                log(f"[{dataset}] loading {bench.n_frames} frames...")
-                t = time.time()
-                frames = load_frames(cfg, int(bench.n_frames))
-                log(f"[{dataset}] {len(frames)} frames, native size {frames[0].shape[:2]} ({time.time() - t:.1f}s)")
+    frames = make_frames(bench)
+    log(f"{len(frames)} synthetic frames, native size {frames[0].shape[:2]}, {bench.num_classes} classes")
+    for spec in specs:
+        cfg = compose_experiment(spec, bench)
+        model = build_model(cfg, bench, device)
+        pipeline = build_pipeline(cfg, bench, model, device)
 
-            model, weights = build_model(cfg, bench, device)
-            pipeline = build_pipeline(cfg, bench, model, device)
-            log(f"[{dataset}] {cfg.model.name}: weights={weights}")
+        result = InferenceBenchmark(pipeline, int(bench.n_warmup), int(bench.n_iters)).run(frames)
+        summary = result.summary()
+        row = {
+            "model_key": str(spec.key),
+            "model": str(spec.label),
+            "env": env_tag,
+            "host": env["host"],
+            "gpu": env.get("gpu"),
+            "num_classes": int(cfg.data.num_classes),
+            "params_M": sum(p.numel() for p in model.parameters()) / 1e6,
+            "native_size": "x".join(map(str, frames[0].shape[:2])),
+            "input_size": "x".join(map(str, bench.resolution)),
+            **summary,
+        }
+        rows.append(row)
+        raw[str(spec.key)] = {
+            "total": result.total_ms, "pre": result.pre_ms,
+            "forward": result.forward_ms, "post": result.post_ms,
+        }
+        log(
+            f"{spec.label}: median {summary['median_ms']:.2f} ms | "
+            f"p95 {summary['p95_ms']:.2f} ms | {summary['fps_median']:.1f} FPS | "
+            f"pre/fwd/post {summary['pre_median_ms']:.2f}/{summary['forward_median_ms']:.2f}/"
+            f"{summary['post_median_ms']:.2f} ms | peak {summary['peak_memory_mb']:.0f} MB"
+        )
 
-            result = InferenceBenchmark(pipeline, int(bench.n_warmup), int(bench.n_iters)).run(frames)
-            summary = result.summary()
-            row = {
-                "dataset": dataset,
-                "model_key": str(spec.key),
-                "model": str(cfg.model.name),
-                "env": env_tag,
-                "host": env["host"],
-                "gpu": env.get("gpu"),
-                "num_classes": int(cfg.data.num_classes),
-                "params_M": sum(p.numel() for p in model.parameters()) / 1e6,
-                "native_size": "x".join(map(str, frames[0].shape[:2])),
-                "input_size": "x".join(map(str, bench.resolution)),
-                "weights": weights,
-                **summary,
-            }
-            rows.append(row)
-            raw[f"{dataset}/{spec.key}"] = {
-                "total": result.total_ms, "pre": result.pre_ms,
-                "forward": result.forward_ms, "post": result.post_ms,
-            }
-            log(
-                f"[{dataset}] {cfg.model.name}: median {summary['median_ms']:.2f} ms | "
-                f"p95 {summary['p95_ms']:.2f} ms | {summary['fps_median']:.1f} FPS | "
-                f"pre/fwd/post {summary['pre_median_ms']:.2f}/{summary['forward_median_ms']:.2f}/"
-                f"{summary['post_median_ms']:.2f} ms | peak {summary['peak_memory_mb']:.0f} MB"
-            )
-
-            del model, pipeline
-            torch.cuda.empty_cache()
-            # partial results survive a crash; W&B updated after every row
-            all_rows = merge_rows(previous["results"], rows, bench)
-            write_outputs(out_dir, all_rows, raw, envs, bench)
-            wandb_logger.log_result(row, raw[f"{dataset}/{spec.key}"], all_rows)
+        del model, pipeline
+        torch.cuda.empty_cache()
+        # partial results survive a crash; W&B updated after every row
+        all_rows = merge_rows(previous["results"], rows, bench)
+        write_outputs(out_dir, all_rows, raw, envs, bench)
+        wandb_logger.log_result(row, raw[str(spec.key)], all_rows)
 
 
 if __name__ == "__main__":

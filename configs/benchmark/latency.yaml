@@ -1,15 +1,19 @@
 # Inference latency / FPS benchmark (benchmark_inference.py).
 # Not a Hydra group of configs/config.yaml: loaded with OmegaConf, overridable from the CLI
-#   python benchmark_inference.py n_iters=200 datasets=[dsad]
+#   python benchmark_inference.py n_iters=200 native_size=[1024,1280]
 
-# Same input for every model and dataset (overrides preprocessing.image.size). [H, W]
+# Network input, the same for every model (overrides preprocessing.image.size). [H, W]
 resolution: [384, 672]
 
 # "16-mixed" = autocast FP16, as in the training and in the validation of every model; "32" = FP32.
 precision: "16-mixed"
 cudnn_benchmark: true
 
-# Real frames of each dataset, decoded once and kept in RAM (decoding is NOT timed), cycled.
+# Independent of the datasets: random frames (the latency does not depend on the pixel values),
+# generated once and kept in RAM, cycled. native_size [H, W] is the size of the incoming video
+# frame: it affects pre- and post-processing only (480x854 = CholecSeg8k).
+native_size: [480, 854]
+num_classes: 13
 n_frames: 100
 n_warmup: 100
 n_iters: 1000
@@ -19,35 +23,25 @@ restore_native_size: true
 
 seed: 42
 
-checkpoint:
-  # The latency does not depend on the weights; a trained checkpoint is loaded when it exists
-  # (first weights_best_*.pt under paths.checkpoint, i.e. /work/.../checkpoint/<dataset>/<model.name>).
-  # require=false: no checkpoint -> initial weights (same architecture), reported in the "weights" column.
-  require: false
-  prefer: null          # substring the checkpoint path must contain (e.g. "lr_1e-4"), null = any
-
-datasets:
-  - cholec_seg8k
-  - dsad
-  - sarrarp50
-
-# One entry per architecture: the latency does not depend on the pretrained weights
-# (ADE20K / ImageNet). Optional "datasets": run that model only on these (default: all).
+# One entry per architecture: the latency does not depend on the weights, so no checkpoint is
+# loaded. label = name in the results.
 models:
   - key: unet
+    label: U-Net
     config: baseline/unet
     overrides: []
   - key: u_mamba
+    label: U-Mamba
     config: baseline/u_mamba
     overrides: []
-  - key: mask2former_swin           # Swin-B
+  - key: mask2former_swin
+    label: Mask2Former-Swin-B
     config: baseline/mask2former
     overrides:
-      - model.pretrained.enabled=true
-      - model.name=Mask2Former-Pretrained   # name of the checkpoint folder
-  - key: mask2former_r50            # ResNet-50 (de Jong et al.), CholecSeg8k only
+      - model.pretrained.enabled=true   # input normalization of the pretrained model
+  - key: mask2former_r50
+    label: Mask2Former-R50
     config: baseline/mask2former_r50
-    datasets: [cholec_seg8k]
     overrides:
       - +preprocessing.image.interpolation=bicubic  # its training resize (configs/dataset/dejong)
 
@@ -62,7 +56,7 @@ models_only: null     # list of model keys, null = all
 run_dir: null         # null = <output_dir>/latency_<timestamp>
 env_tag: default      # label of the Python environment, stored per row
 
-# W&B, updated after every (dataset, model) row (src/benchmark/wandb_logger.py).
+# W&B, updated after every model row (src/benchmark/wandb_logger.py).
 # project / entity / default mode from configs/config.yaml (logging.wandb).
 wandb:
   enabled: true
