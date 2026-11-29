@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -309,16 +310,71 @@ def generate_percentage_splits(dataset: Any, split_config: Any) -> dict[str, lis
 # SPLIT RESOLUTION
 # ============================================================
 
-def resolve_splits(dataset: Any, config: Any | None = None) -> dict[str, list[int]]:
+_KFOLD_PARTITION = re.compile(r"^fold(\d+)/(.+)$")
+_KFOLD_SPLITS = ("train", "validation", "test")
+
+
+def is_kfold_partition(name: str) -> bool:
+    """True for K-fold partition names such as ``"fold2/test"``."""
+    return _KFOLD_PARTITION.match(str(name)) is not None
+
+
+def split_partition(name: str) -> tuple[int | None, str]:
+    """``"fold2/test"`` -> ``(2, "test")``; ``"train"`` -> ``(None, "train")``."""
+    match = _KFOLD_PARTITION.match(str(name))
+    if match is None:
+        return None, str(name)
+    return int(match.group(1)), match.group(2)
+
+
+def _plain_config(value: Any) -> Any:
+    """DictConfig -> plain dict (resolved); anything else unchanged."""
+    try:
+        from omegaconf import DictConfig, OmegaConf
+
+        if isinstance(value, DictConfig):
+            return OmegaConf.to_container(value, resolve=True)
+    except ImportError:
+        pass
+    return value
+
+
+def _kfold_splits(
+    dataset: Any, split_config: Any, cache: dict[int, tuple[np.ndarray, int]] | None
+) -> dict[str, list[int]]:
+    """Every fold of the training K-fold plan as named partitions ``fold<k>/<split>``."""
+    from src.datasets.kfold import build_kfold_plan, kfold_indices
+
+    plan, groups = build_kfold_plan(dataset, _plain_config(split_config), cache=cache)
+    out: dict[str, list[int]] = {}
+    for fold in range(plan.n_folds):
+        indices = kfold_indices(plan, groups, fold)
+        for split in _KFOLD_SPLITS:
+            if indices.get(split):
+                out[f"fold{fold}/{split}"] = list(indices[split])
+    return out
+
+
+def resolve_splits(
+    dataset: Any,
+    config: Any | None = None,
+    cache: dict[int, tuple[np.ndarray, int]] | None = None,
+) -> dict[str, list[int]]:
     """
-    Resolve dataset splits.
+    Resolve dataset splits as named partitions {name: sample indices}.
     Priority:
-        0. Official split + validation carved out of train (``data.split.validation``,
+        0. ``data.split.strategy == "kfold"``: every fold of the training plan, named
+           ``fold<k>/train``, ``fold<k>/validation``, ``fold<k>/test`` (empty ones omitted).
+        1. Official split + validation carved out of train (``data.split.validation``,
            SAR-RARP50): the same train / validation / test as the training.
-        1. Existing split metadata.
-        2. Splits generated from configuration.
+        2. Existing split metadata.
+        3. Splits generated from configuration.
+    ``cache`` (``compute_sample_counts``) avoids reading the masks again for the K-fold plan.
     """
     split_config = _get_split_config(config) if config is not None else None
+    if split_config is not None and _config_get(split_config, "strategy") == "kfold":
+        return _kfold_splits(dataset, split_config, cache)
+
     validation = _config_get(split_config, "validation") if split_config is not None else None
     if validation is not None and hasattr(dataset, "create_split"):
         try:
@@ -769,8 +825,68 @@ def kfold_distribution_deviation(
 # MAIN VALIDATOR
 # ============================================================
 
+def resolution_summary(
+    dataset: Any, cache: dict[int, tuple[np.ndarray, int]]
+) -> pd.DataFrame:
+    """
+    Distinct mask resolutions: one row per (height, width) with the number of frames.
+
+    Samples are grouped by mask area (pixels counted in ``cache``); a single mask per
+    distinct area is read to recover its shape, so no other mask is read again.
+    """
+    by_area: dict[int, list[int]] = {}
+    for index, (counts, ignored) in cache.items():
+        by_area.setdefault(int(counts.sum()) + int(ignored), []).append(index)
+
+    rows = []
+    for area, indices in sorted(by_area.items(), key=lambda kv: -len(kv[1])):
+        shape = _to_numpy(_load_raw_sample(dataset, min(indices))["mask"]).shape
+        rows.append({"height": int(shape[0]), "width": int(shape[1]), "frames": len(indices)})
+    return pd.DataFrame(rows, columns=["height", "width", "frames"])
+
+
+def _with_partition(df: pd.DataFrame) -> pd.DataFrame:
+    """Add ``fold`` (int or None) and ``part`` (train/validation/test) next to ``split``."""
+    parsed = [split_partition(name) for name in df["split"]]
+    pos = df.columns.get_loc("split") + 1
+    df.insert(pos, "fold", pd.array([f for f, _ in parsed], dtype="Int64"))
+    df.insert(pos + 1, "part", [p for _, p in parsed])
+    return df
+
+
+def _video_labels(
+    splits: dict[str, list[int]], samples: list[dict[str, Any]], video_col: str, kfold: bool
+) -> dict[str, str]:
+    """
+    Split label of every video for the video x class table.
+
+    K-fold: the ``fold<k>/test`` partition holding the video (every non-pinned video is
+    tested exactly once; ``fold<k>/validation`` when the plan has no test), else ``"pinned"``.
+    Otherwise: the split of the video.
+    """
+    labels: dict[str, str] = {}
+    if not kfold:
+        for name, idx in splits.items():
+            for i in idx:
+                labels[str(samples[i][video_col])] = name
+        return labels
+
+    held_out = "test" if any(split_partition(n)[1] == "test" for n in splits) else "validation"
+    for name, idx in splits.items():
+        if split_partition(name)[1] != held_out:
+            continue
+        for i in idx:
+            labels[str(samples[i][video_col])] = name
+    for sample in samples:
+        labels.setdefault(str(sample[video_col]), "pinned")
+    return labels
+
+
 def validate_dataset(
-    dataset: Any, config: Any | None = None, group_key: str = "video"
+    dataset: Any,
+    config: Any | None = None,
+    group_key: str = "video",
+    excluded_classes: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """
     Compute dataset class distribution on the COMPLETE dataset
@@ -778,47 +894,78 @@ def validate_dataset(
 
     Returns:
         {
-            "splits": {split: [indices]},
-            "split_summary": samples per split,
-            "class_statistics": per split,
-            "video_statistics": per video (and split),
-            "global_statistics": whole dataset,
-            "video_presence": videos containing each class, per split,
+            "splits": {partition: [indices]} (K-fold: "fold<k>/<split>"),
+            "kfold": True for a K-fold split,
+            "group_key": resolved video column ("video" or "surgery_id"),
+            "cache": per-sample pixel counts (compute_sample_counts),
+            "resolution": distinct mask resolutions (resolution_summary),
+            "split_summary": frames and videos per partition,
+            "class_statistics": per partition (columns split, fold, part, evaluated),
+            "video_statistics": per video (K-fold: once per video, split = video label),
+            "global_statistics": whole dataset (column evaluated),
+            "video_presence": videos containing each class, per partition,
             "global_video_presence": same, over the whole dataset,
             "video_class_table": video x class table (frames + pixels per class)
         }
+    ``excluded_classes``: class names left out of the evaluation (``evaluated`` = False).
     """
-    splits = resolve_splits(dataset, config)
+    class_names = get_class_names(dataset)
+    excluded = [str(c) for c in (excluded_classes or [])]
+    missing = [c for c in excluded if c not in class_names]
+    if missing:
+        raise ValueError(f"Unknown excluded classes: {missing} (classes: {class_names})")
+    evaluated = {c: c not in excluded for c in class_names}
 
+    all_samples = get_samples(dataset)
+    video_col = _resolve_group_key(all_samples, group_key)
+    cache = compute_sample_counts(dataset, range(len(all_samples)))
+
+    splits = resolve_splits(dataset, config, cache=cache)
+    kfold = any(is_kfold_partition(name) for name in splits)
     all_indices = sorted({i for idx in splits.values() for i in idx})
-    cache = compute_sample_counts(dataset, all_indices)
 
-    split_summary = pd.DataFrame([
-        {"split": name, "samples": len(idx)} for name, idx in splits.items()
-    ])
+    split_summary = _with_partition(pd.DataFrame([
+        {
+            "split": name,
+            "samples": len(idx),
+            "videos": len({str(all_samples[i][video_col]) for i in idx}),
+        }
+        for name, idx in splits.items()
+    ]))
 
-    class_statistics = pd.concat(
+    class_statistics = _with_partition(pd.concat(
         [
             class_pixel_statistics(dataset, idx, name, cache=cache)
             for name, idx in splits.items()
         ],
         ignore_index=True,
-    )
+    ))
+    class_statistics["evaluated"] = class_statistics["class"].map(evaluated)
 
-    video_statistics = pd.concat(
-        [
-            class_statistics_by_video(
-                dataset, idx, group_key=group_key, split_name=name, cache=cache
-            )
-            for name, idx in splits.items()
-            if len(idx)
-        ],
-        ignore_index=True,
-    )
+    video_labels = _video_labels(splits, all_samples, video_col, kfold)
+    if kfold:
+        video_statistics = class_statistics_by_video(
+            dataset, all_indices, group_key=group_key, cache=cache
+        )
+        video_statistics.insert(
+            0, "split", video_statistics["video"].map(video_labels)
+        )
+    else:
+        video_statistics = pd.concat(
+            [
+                class_statistics_by_video(
+                    dataset, idx, group_key=group_key, split_name=name, cache=cache
+                )
+                for name, idx in splits.items()
+                if len(idx)
+            ],
+            ignore_index=True,
+        )
 
     global_statistics = class_statistics_global(dataset, all_indices, cache=cache)
+    global_statistics["evaluated"] = global_statistics["class"].map(evaluated)
 
-    video_presence = pd.concat(
+    video_presence = _with_partition(pd.concat(
         [
             class_video_presence(
                 dataset, idx, group_key=group_key, cache=cache, split=name
@@ -827,25 +974,22 @@ def validate_dataset(
             if len(idx)
         ],
         ignore_index=True,
-    )
+    ))
     global_video_presence = class_video_presence(
         dataset, all_indices, group_key=group_key, cache=cache, scope="global"
     )
 
-    all_samples = get_samples(dataset)
-    video_col = _resolve_group_key(all_samples, group_key)
-    split_by_video = {
-        str(all_samples[i][video_col]): name
-        for name, idx in splits.items()
-        for i in idx
-    }
     video_class_table = class_video_table(
         dataset, all_indices, group_key=group_key, cache=cache,
-        split_by_video=split_by_video,
+        split_by_video=video_labels,
     )
 
     return {
         "splits": splits,
+        "kfold": kfold,
+        "group_key": video_col,
+        "cache": cache,
+        "resolution": resolution_summary(dataset, cache),
         "split_summary": split_summary,
         "class_statistics": class_statistics,
         "video_statistics": video_statistics,
