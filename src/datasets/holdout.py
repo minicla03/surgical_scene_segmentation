@@ -403,3 +403,53 @@ def plan_matches(plan: HoldoutPlan, params: dict[str, Any], group_ids: Sequence[
             f"dataset {len(group_ids)}"
         )
     return problems
+
+
+def plan_fixed_split(
+    group_pixels: np.ndarray,
+    group_ids: Sequence[Any],
+    class_names: Sequence[str],
+    test_ids: Sequence[str],
+    n_val_groups: int,
+    group_sizes: Sequence[int] | None = None,
+    seed: int = 42,
+    n_restarts: int = 50,
+    balance_min_pixel_pct: float = 0.0,
+    size_weight: float = 0.5,
+    force_train: Sequence[str] = (),
+    ignore_classes: Sequence[int] = (),
+) -> dict[str, list[str]]:
+    """Published test groups + ``n_val_groups`` validation groups carved out of the others.
+
+    Used to reproduce a split from the literature that gives only the test set (e.g. CholecSeg8k,
+    Grammatikopoulou et al.: test = videos 12, 20, 48, 55): the test is kept as published, the
+    validation (early stopping, model selection) is chosen with :func:`plan_holdout` among the
+    remaining groups (single-group classes pinned to train, balanced on the class pixels).
+    """
+    group_ids = [str(g) for g in group_ids]
+    test = sorted({str(g) for g in test_ids})
+    unknown = sorted(set(test) - set(group_ids))
+    if unknown or not test:
+        raise ValueError(f"test groups not found: {unknown or 'empty list'}. Known: {group_ids}")
+    rest = [i for i, g in enumerate(group_ids) if g not in set(test)]
+    if not 1 <= n_val_groups < len(rest):
+        raise ValueError(f"n_val_groups={n_val_groups} must be in [1, {len(rest) - 1}].")
+    pixels = np.asarray(group_pixels)
+    sizes = None if group_sizes is None else np.asarray(group_sizes)[rest]
+    plan = plan_holdout(
+        group_pixels=pixels[rest],
+        group_ids=[group_ids[i] for i in rest],
+        class_names=class_names,
+        val_ratio=n_val_groups / len(rest),
+        seed=seed,
+        group_sizes=sizes,
+        n_restarts=n_restarts,
+        balance_min_pixel_pct=balance_min_pixel_pct,
+        size_weight=size_weight,
+        force_train=[g for g in force_train if g not in set(test)],
+        ignore_classes=ignore_classes,
+    )
+    groups = plan.groups()
+    if len(groups["validation"]) != n_val_groups:
+        raise RuntimeError(f"{len(groups['validation'])} validation groups, expected {n_val_groups}.")
+    return {"train": sorted(groups["train"]), "validation": sorted(groups["validation"]), "test": test}

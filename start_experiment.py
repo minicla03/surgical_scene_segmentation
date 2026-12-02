@@ -96,6 +96,16 @@ def main(cfg: DictConfig):
         run_tags += ["kfold", f"fold:{fold_index}"]
         print(f"K-fold  : fold {fold_index}/{n_folds - 1} | run: {run_name} | group: {run_group}", flush=True)
 
+    # Fixed split from the literature (e.g. CholecSeg8k, Grammatikopoulou et al. test videos):
+    # own checkpoint directory, W&B name and tag, so it never mixes with the K-fold runs.
+    if split_cfg.strategy == "fixed":
+        fixed_name = str((split_cfg.get("fixed") or {}).get("name", "fixed"))
+        cfg.output_dir = f"{cfg.output_dir}/{fixed_name}"
+        lr_tag = f"lr{format_lr_str(cfg.train.optimizer.lr)}"
+        run_name = f"{run_name}_{lr_tag}_{fixed_name}"
+        run_tags += ["fixed_split", f"split:{fixed_name}"]
+        print(f"Split   : fixed '{fixed_name}' | run: {run_name}", flush=True)
+
     # Seed runs: the official split is fixed and the variance is estimated with several training
     # seeds. Same idea as the folds: own checkpoint directory, W&B name/tag, common group.
     seed_runs = bool(cfg.experiment.get("seed_runs", False))
@@ -185,6 +195,9 @@ def main(cfg: DictConfig):
                 "stratified": split_cfg.get("stratified", False),
             })
 
+        elif split_cfg.strategy == "fixed":
+            split_kwargs["fixed"] = OmegaConf.to_container(split_cfg.fixed, resolve=True)
+
         elif split_cfg.strategy == "kfold":
             split_kwargs.update({
                 "n_folds": split_cfg.get("n_folds", 4),
@@ -211,7 +224,11 @@ def main(cfg: DictConfig):
         train_dataset, val_dataset, test_dataset = dataset.create_split(**split_kwargs)
         # Fail before any GPU time is spent: every experiment needs a held-out test set, and the
         # three sets must not share frames or groups (videos / surgeries).
-        check_split(dataset, train_dataset, val_dataset, test_dataset, group_by=split_cfg.group_by)
+        # a fixed split may declare `validation: null` (published protocol without validation)
+        fixed_cfg = (split_cfg.get("fixed") or {}) if split_cfg.strategy == "fixed" else {}
+        no_validation = "validation" in fixed_cfg and fixed_cfg["validation"] is None
+        check_split(dataset, train_dataset, val_dataset, test_dataset, group_by=split_cfg.group_by,
+                    allow_no_validation=no_validation)
         log_step(3, "Dataset split completed.")
 
         # Optional temporal subsampling of the TRAIN set only (val/test untouched).
@@ -430,6 +447,7 @@ def main(cfg: DictConfig):
             EvalTarget(prefix="", name="validation", loader=val_loader, evaluable_classes=val_mask),
             EvalTarget(prefix="test_", name="test", loader=test_loader, evaluable_classes=test_mask),
         ]
+        eval_targets = [target for target in eval_targets if target.loader is not None]
         train_results.update(
             run_final_evaluation(
                 trainer,

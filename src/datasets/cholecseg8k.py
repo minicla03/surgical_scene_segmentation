@@ -241,7 +241,7 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
         self._validate_video_split(train_videos, val_videos, test_videos)
 
         train_dataset = Subset(self, self.get_video_indices(train_videos))
-        val_dataset = Subset(self, self.get_video_indices(val_videos))
+        val_dataset = Subset(self, self.get_video_indices(val_videos)) if val_videos else None
 
         test_dataset = None
         if test_videos:
@@ -333,6 +333,61 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
 
         return self._create_subsets(train_videos, val_videos, test_videos)
 
+    def _create_fixed_split(self, options) -> tuple[Subset, Subset, Subset]:
+        """Published test videos + validation carved out of the other videos.
+
+        ``options``: ``{"name": str, "test_videos": [int], "validation": {"n_groups": int,
+        "seed": int, "n_restarts": int, "balance_min_pixel_pct": float,
+        "ignore_classes": [class names]}}`` (see src.datasets.holdout.plan_fixed_split).
+        """
+        from src.datasets.holdout import plan_fixed_split
+        from src.datasets.kfold import pixels_from_counts
+        from src.datasets.validation import compute_sample_counts
+
+        if not options or not options.get("test_videos"):
+            raise ValueError("strategy='fixed' needs data.split.fixed.test_videos.")
+        if "validation" in options and options["validation"] is None:
+            # the paper's protocol: every other video trains, nothing is held out for validation
+            test_videos = sorted(int(v) for v in options["test_videos"])
+            train_videos = sorted(set(map(int, self.video_ids)) - set(test_videos))
+            self.fixed_split = {"name": options.get("name", "fixed"), "train": train_videos,
+                                "validation": [], "test": test_videos}
+            print(f"[Fixed split '{self.fixed_split['name']}'] test={test_videos} "
+                  f"validation=none train={train_videos}", flush=True)
+            return self._create_subsets(train_videos, [], test_videos)
+        val_cfg = dict(options.get("validation") or {})
+        known = {"n_groups", "seed", "n_restarts", "balance_min_pixel_pct", "ignore_classes"}
+        if set(val_cfg) - known:
+            raise ValueError(f"Unknown data.split.fixed.validation keys: {sorted(set(val_cfg) - known)}")
+        ignore_names = list(val_cfg.get("ignore_classes") or [])
+        unknown = [n for n in ignore_names if n not in self.CLASS_NAMES]
+        if unknown:
+            raise ValueError(f"data.split.fixed.validation.ignore_classes: unknown {unknown}")
+
+        groups: dict[str, list[int]] = {}
+        for index, sample in enumerate(self.samples):
+            groups.setdefault(f"video{int(sample['video_id']):02d}", []).append(index)
+        group_ids = sorted(groups)
+        test_ids = [f"video{int(v):02d}" for v in options["test_videos"]]
+        cache = compute_sample_counts(self, range(len(self.samples)))
+        pixels = pixels_from_counts({g: groups[g] for g in group_ids}, cache, self.num_classes)
+
+        split = plan_fixed_split(
+            pixels, group_ids, self.CLASS_NAMES,
+            test_ids=test_ids,
+            n_val_groups=int(val_cfg.get("n_groups", 3)),
+            group_sizes=[len(groups[g]) for g in group_ids],
+            seed=int(val_cfg.get("seed", 42)),
+            n_restarts=int(val_cfg.get("n_restarts", 50)),
+            balance_min_pixel_pct=float(val_cfg.get("balance_min_pixel_pct", 0.0)),
+            ignore_classes=[self.CLASS_NAMES.index(n) for n in ignore_names],
+        )
+        self.fixed_split = {"name": options.get("name", "fixed"), **split}
+        as_ids = {k: [int(g.replace("video", "")) for g in v] for k, v in split.items()}
+        print(f"[Fixed split '{self.fixed_split['name']}'] test={as_ids['test']} "
+              f"validation={as_ids['validation']} train={as_ids['train']}", flush=True)
+        return self._create_subsets(as_ids["train"], as_ids["validation"], as_ids["test"])
+
     def create_split(
         self,
         strategy: str,
@@ -349,6 +404,7 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
         balance_min_pixel_pct: float = 1.0,
         pin_exempt_classes=None,
         inner_validation=None,
+        fixed=None,
     ) -> tuple[Subset, Subset, Subset | None]:
         """Create train, validation and optional test splits."""
 
@@ -370,6 +426,9 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
                 pin_exempt_classes=pin_exempt_classes,
                 inner_validation=inner_validation,
             )
+
+        if strategy == "fixed":
+            return self._create_fixed_split(fixed)
 
         if strategy == "official":
             raise ValueError(

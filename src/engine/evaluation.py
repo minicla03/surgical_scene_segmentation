@@ -42,6 +42,7 @@ def check_split(
     validation: Subset | None,
     test: Subset | None,
     group_by: str | None = None,
+    allow_no_validation: bool = False,
 ) -> None:
     """Fail fast (before any training) when the split cannot give a clean test result.
 
@@ -57,7 +58,7 @@ def check_split(
             "checkpoint). Use a split that defines one (e.g. data.split.test_ratio > 0 with "
             "strategy=kfold)."
         )
-    if validation is None or len(validation) == 0:
+    if (validation is None or len(validation) == 0) and not allow_no_validation:
         raise ValueError("The split has no validation set: it is needed for early stopping.")
 
     splits = {"train": train, "validation": validation, "test": test}

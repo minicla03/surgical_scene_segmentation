@@ -780,6 +780,12 @@ class Trainer:
 
     # Training loop
     def fit(self) -> dict[str, Any]:
+        # No validation set (published protocol): every epoch is run, there is no best checkpoint
+        # and ReduceLROnPlateau follows the TRAIN value of scheduler_monitor.
+        has_validation = self.val_loader is not None
+        if not has_validation and self.early_stopping_enabled:
+            raise ValueError("Without a validation set train.early_stopping.enabled must be false.")
+
         if self.start_epoch > self.max_epochs:
             print(
                 f"[Resume] Checkpoint already reached epoch {self.start_epoch - 1} "
@@ -798,7 +804,7 @@ class Trainer:
                 last_epoch_metrics = train_metrics
 
                 # Validation
-                if epoch % self.eval_freq == 0:
+                if has_validation and epoch % self.eval_freq == 0:
                     val_loss, val_metrics, per_class_results, qualitative_batch = self.validate(epoch)
                     val_metrics["loss"] = val_loss
                     last_epoch_metrics = val_metrics
@@ -857,6 +863,18 @@ class Trainer:
 
                 else:
                     epoch_time = time.perf_counter() - epoch_start
+                    if not has_validation:
+                        self._log_epoch(
+                            epoch=epoch,
+                            train_metrics=train_metrics,
+                            val_metrics={},
+                            train_per_class=train_per_class,
+                        )
+                        self.last_epoch = epoch
+                        self.last_metrics = dict(train_metrics)
+                        self.last_per_class = dict(train_per_class)
+                        print(f"[Epoch {epoch:03d}] train_loss={train_loss:.4f} "
+                              f"lr={self.optimizer.param_groups[0]['lr']:.2e}")
                     epoch_results = {
                         "epoch": epoch,
                         "train": train_metrics,
@@ -868,7 +886,7 @@ class Trainer:
                 if self.scheduler is not None:
                     if self._is_plateau_scheduler():
                         # needs the validation metric: stepped only on validated epochs
-                        if epoch % self.eval_freq == 0:
+                        if not has_validation or epoch % self.eval_freq == 0:
                             self.scheduler.step(last_epoch_metrics[self.scheduler_monitor])
                     else:
                         self.scheduler.step()

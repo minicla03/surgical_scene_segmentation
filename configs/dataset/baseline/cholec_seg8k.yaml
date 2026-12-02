@@ -70,6 +70,15 @@ data:
       balance_min_pixel_pct: 0.0
       ignore_classes: ${data.excluded_classes}
 
+    # --- fixed (used only with strategy=fixed) ---
+    # Pipeline check against the literature (supervisor): ONE Mask2Former run on the split of
+    # Grammatikopoulou et al. (IJCARS 2024, arXiv 2306.11052): test videos 12, 20, 48, 55, the
+    # other 13 train, published Mask2Former mIoU 0.691 on the 9 classes. As in the paper there is
+    # NO validation (validation: null): fixed number of epochs, last-epoch weights on the test.
+    fixed:
+      name: grammatikopoulou
+      test_videos: [12, 20, 48, 55]
+      validation: null
 
     # --- percentage (used only with strategy=percentage) ---
     stratified: true #https://medium.com/gumgum-tech/creating-balanced-multi-label-datasets-for-model-training-and-evaluation-16b6a3a2d912

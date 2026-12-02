@@ -194,3 +194,33 @@ def test_classwise_mean_differs_from_image_first_mean():
     assert out["iou_classwise"] == pytest.approx((iou0 + iou1) / 2)
     assert out["iou_classwise"] != pytest.approx(out["iou"])
     assert "iou_classwise" in m.names
+
+
+# ---------------------------------------------------------------------------
+# fixed split (published test videos + validation carved out of the rest)
+# ---------------------------------------------------------------------------
+
+def test_fixed_split_keeps_the_test_and_carves_the_validation():
+    from src.datasets.holdout import plan_fixed_split
+
+    pixels, ids, sizes = _data()
+    test = ["g03", "g07", "g10"]
+    split = plan_fixed_split(pixels, ids, NAMES, test_ids=test, n_val_groups=3,
+                             group_sizes=sizes, seed=42, n_restarts=5)
+    assert split["test"] == sorted(test)
+    assert len(split["validation"]) == 3
+    assert "g00" in split["train"]                         # single-group class -> pinned to train
+    assert set(split["train"]) | set(split["validation"]) | set(split["test"]) == set(ids)
+    assert not set(split["train"]) & set(split["validation"])
+    assert not (set(split["train"]) | set(split["validation"])) & set(test)
+    again = plan_fixed_split(pixels, ids, NAMES, test_ids=test, n_val_groups=3,
+                             group_sizes=sizes, seed=42, n_restarts=5)
+    assert again == split
+
+
+def test_fixed_split_unknown_test_group_fails():
+    from src.datasets.holdout import plan_fixed_split
+
+    pixels, ids, sizes = _data()
+    with pytest.raises(ValueError, match="test"):
+        plan_fixed_split(pixels, ids, NAMES, test_ids=["nope"], n_val_groups=2)
