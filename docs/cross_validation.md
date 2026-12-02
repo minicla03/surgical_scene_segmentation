@@ -1,207 +1,257 @@
-# Cross-validation per video e seed sullo split ufficiale
+# Video cross-validation and seeds on the official splits
 
-Come si stima la variabilità dei risultati nei tre dataset. Codice: [src/datasets/kfold.py](../src/datasets/kfold.py).
-Metriche: [metrics_convention.md](metrics_convention.md).
+How result variability is estimated on the three datasets. Code: [src/datasets/kfold.py](../src/datasets/kfold.py),
+[src/datasets/holdout.py](../src/datasets/holdout.py). Metrics: [metrics_convention.md](metrics_convention.md).
 
-| Dataset | Split | Variabilità |
+| Dataset | Split | Variability |
 |---|---|---|
-| CholecSeg8k | K-fold per video (K = 4), nessuno split ufficiale | media ± dev. std. sui 4 fold |
-| DSAD | split ufficiale (train / validation / test) | media ± dev. std. su 3 seed |
-| SAR-RARP50 | split ufficiale train / test, validation ricavata dal train (20% degli interventi) | media ± dev. std. su 3 seed |
+| CholecSeg8k | 4-fold video CV: held-out fold = **test**, 2 validation videos carved out of the fold's train | mean ± std over the 4 folds |
+| DSAD | official split (train / validation / test) | mean ± std over 3 seeds |
+| SAR-RARP50 | official train / test, validation carved out of train (20% of the surgeries) | mean ± std over 3 seeds |
 
-DSAD e SAR-RARP50 non usano la cross-validation: si tiene lo split degli autori, così i risultati sono confrontabili con quelli pubblicati, e la varianza si ricava da 3 seed di training (§6).
+DSAD and SAR-RARP50 do not use cross-validation: the authors' split is kept, so results are comparable with published
+ones, and variance comes from 3 training seeds (§6).
 
-## 1. CholecSeg8k
+## 1. CholecSeg8k: why a video-level K-fold
 
-I frame di uno stesso video sono quasi identici tra loro. Dividere per frame metterebbe frame quasi uguali sia in
-training sia in validation (leakage) e gonfierebbe le metriche. Per questo l'**unità di split è il video**: tutti i frame di un video stanno sempre nello stesso insieme. Con pochi video (17) il risultato di un singolo split dipende molto da quali finiscono in validation; il K-fold dà una stima più robusta.
+Frames of the same video are nearly identical. A frame-level split would put almost identical frames in both training
+and evaluation (leakage) and inflate the metrics, so the **split unit is the video**: all frames of a video always stay
+in the same set. With only 17 videos the result of a single split depends heavily on which videos are held out; the
+K-fold gives a more robust estimate.
 
-## 2. Regole dello schema
+**Decision of 2026-11-28 (plan "A", supervisor).** The held-out fold of the CV is the **test set** of that fold, and the
+validation used for early stopping and for the LR / epoch choice is **carved out of the fold's train videos**
+(`inner_validation`). Selection and evaluation therefore never use the same videos. Runs made with the earlier scheme
+(held-out fold = validation, no test) are not used.
 
-1. **K = 4**, seed **42**. Il seed dello split (`data.split.seed`) è diverso da quello del training: tutti i fold
-   di una stessa cross-validation devono condividere la stessa partizione.
-2. **Una classe presente in un solo video** non può essere allenata e validata insieme. Il video che la contiene è
-   **bloccato in train** (non va mai in validation) e la classe è **N/A**: viene appresa ma non valutata.
-3. **Una classe in più video** compare in validation nel maggior numero possibile di fold, cioè
-   `min(K, video con la classe)`, restando sempre anche in train. Con 2 soli video, uno sta in train e l'altro in
-   validation.
-4. **Valutabile = in train e in validation.** Una classe presente in validation ma non in train in quel fold è N/A:
-   il valore 0 non misurerebbe il modello, ma solo il fatto che non l'ha mai vista.
-5. **Bilanciamento.** A parità di copertura (punto 3), i fold sono scelti in modo che la **quota di pixel delle classi
-   popolose** (almeno l'1% dei pixel) in ogni validation resti vicina a quella del dataset, e che le validation
-   abbiano dimensioni simili.
-6. **Test.** `test_ratio > 0` tiene fuori dei video come test **prima** del K-fold, con priorità
-   train > validation > test: non garantisce di contenere tutte le classi. Il test è lo stesso per tutti i fold e
-   ogni fold lo valuta a fine training; una classe è valutabile sul test se è nel train del fold. Il test è
-   obbligatorio: con `test_ratio = 0` l'esperimento si ferma dopo lo split.
-7. **Riproducibilità.** I video sono ordinati per id prima dell'assegnazione: i fold dipendono solo da id dei video e seed, non dall'ordine con cui il dataset li elenca.
+## 2. Rules of the scheme
 
-Una classe è considerata presente in un video se ha **almeno un pixel** in almeno un frame (nessuna soglia minima).
+1. **K = 4**, split seed **42**. The split seed (`data.split.seed`) differs from the training seed: all folds of a CV,
+   and every model, share the same partition.
+2. **A class present in a single video** cannot be both trained and evaluated. The video holding it is **pinned to
+   train** (never held out, never validation): video01 (Blood), video09 (Liver Ligament), video12 (Hepatic Vein).
+   Every fold therefore trains on all 13 classes. `pin_exempt_classes` (empty) could release a class from pinning.
+3. **A class in several videos** is held out in as many folds as possible, i.e. `min(K, videos with the class)`,
+   while always remaining in train too.
+4. **Evaluable = in train and in the held-out set.** A class in the held-out set but not in train in that fold is N/A:
+   a 0 would not measure the model, only the fact that it never saw the class.
+5. **Balance.** At equal coverage (rule 3), folds are chosen so that the **pixel share of the populous classes** (at
+   least 1% of the pixels) in every held-out fold stays close to the dataset share, and fold sizes are similar.
+6. **Inner validation.** In every fold, `n_groups = 2` validation videos are chosen among the fold's non-pinned train
+   videos with the same balanced holdout search used for SAR-RARP50 (§6), on the pixel share of **every** evaluated
+   class (`balance_min_pixel_pct: 0`, `data.excluded_classes` ignored). With `distinct: true` a video validates in at
+   most one fold (otherwise the balance would pick videos 18 and 24 in folds 1–3: the LR choice would rest on two videos
+   that never train).
+7. **No global test.** `test_ratio = 0`: with `inner_validation` the held-out fold is the test, and a global test is
+   rejected.
+8. **Reproducibility.** Videos are sorted by id before assignment: folds depend only on video ids and seeds, not on the
+   order in which the dataset lists them.
 
-## 3. Algoritmo
+A class is present in a video if it has **at least one pixel** in at least one frame (no minimum threshold).
 
-`plan_kfold(presence, group_ids, class_names, n_folds, ..., group_pixels)` lavora su matrici video × classe, quindi
-non dipende dal dataset.
+## 3. Algorithm
 
-1. **Ordinamento** dei video per id.
-2. **Blocco in train** dei video che contengono classi presenti in un solo video.
-3. **Test** (se `test_ratio > 0`): selezione greedy con vincolo sulla copertura.
-4. **Assegnazione ai fold**: stratificazione multilabel (`MultilabelStratifiedKFold`) sulla presenza delle classi.
-5. **Scambi greedy** di video tra fold (mantengono il numero di video per fold), accettati solo se migliorano
-   strettamente la coppia (criterio 1, criterio 2):
-   1. *copertura*: numero di fold in cui ogni classe è valutabile (obiettivo `min(K, video liberi con la classe)`);
-   2. *bilanciamento*: costo = scostamento relativo al quadrato tra la quota di pixel di ogni classe popolosa nella
-      validation del fold e la quota sui video validabili, pesato sulla quota della classe (le più popolose contano
-      di più), più un termine sulla dimensione dei fold. Entrano solo le classi valutabili con almeno
-      `balance_min_pixel_pct` % dei pixel.
-6. **Tentativi**: i passi 4-5 sono ripetuti `n_restarts` volte (30) con seed `seed`, `seed+1`, ... e si tiene il
-   risultato migliore (copertura, poi costo). Tutto è deterministico.
-7. **Controllo**: se una classe resta sotto il suo obiettivo di copertura, viene emesso un avviso.
+`plan_kfold(presence, group_ids, class_names, n_folds, ..., group_pixels, inner_validation=...)` works on
+video × class matrices, so it does not depend on the dataset.
 
-La stratificazione sulla sola presenza delle classi non controlla le quantità: sui dati reali di Cholec la quota di
-pixel in validation delle classi popolose si scostava da quella dei video validabili fino al 38% (Abdominal Wall), 57%
-(Grasper, Gallbladder) e 101% (Gastrointestinal Tract). Il passo 5.2 porta lo scostamento relativo medio da 27% a 11%
-e il massimo da 101% a 32%, senza cambiare la copertura.
+1. **Sorting** of the videos by id.
+2. **Pinning** to train of the videos holding single-video classes.
+3. **Global test** (only if `test_ratio > 0`, not used for CholecSeg8k).
+4. **Fold assignment**: multilabel stratification (`MultilabelStratifiedKFold`) on class presence.
+5. **Greedy swaps** of videos between folds (keeping the number of videos per fold), accepted only if they strictly
+   improve the pair (criterion 1, criterion 2):
+   1. *coverage*: number of folds in which every class is evaluable (target `min(K, free videos with the class)`);
+   2. *balance*: squared relative deviation between the pixel share of each populous class in the fold and its share
+      over the free videos, weighted by the class share, plus a term on fold size. Only evaluable classes with at least
+      `balance_min_pixel_pct` % of the pixels enter.
+6. **Restarts**: steps 4–5 are repeated `n_restarts` times (30) with seeds `seed`, `seed+1`, …; the best result
+   (coverage, then cost) is kept. Everything is deterministic.
+7. **Inner validation** (`_add_inner_validation`): for each fold in order, `plan_holdout` picks `n_groups` videos among
+   the fold's train videos, keeping pinned videos (and, with `distinct`, videos already used as validation in an earlier
+   fold, while enough fresh candidates remain) in train. 50 deterministic restarts.
+8. **Check**: a warning is emitted if a class stays below its coverage target.
 
-## 4. Risultati (CholecSeg8k)
+Stratifying on presence alone does not control quantities: on CholecSeg8k the held-out pixel share of populous classes
+deviated from the free-video share by up to 38% (Abdominal Wall), 57% (Grasper, Gallbladder) and 101% (Gastrointestinal
+Tract). Step 5.2 brings the mean relative deviation from 27% to 11% and the maximum from 101% to 32%, without changing
+coverage.
 
-Calcolati dalle tabelle video × classe in `docs/reports/dataset_validation/` (K = 4, seed 42, con bilanciamento).
-Il controllo sulle maschere reali non è ancora stato eseguito.
+## 4. Result (CholecSeg8k)
 
-Video bloccati in train: video01 (Blood), video12 (Hepatic Vein), video09 (Liver Ligament).
+Plan: [docs/reports/kfold_validation/cholecseg8k_kfold_inner_folds.json](reports/kfold_validation/cholecseg8k_kfold_inner_folds.json)
+(K = 4, seed 42, balance on, inner validation 2 videos, distinct).
 
-| Fold | Video in validation | Frame in validation |
+| Fold | Test videos | Validation videos | Train videos | Frames train / val / test |
+|---|---|---|---|---|
+| 0 | 18, 20, 24, 27 | 52, 55 | 11 | 5,360 / 1,040 / 1,680 |
+| 1 | 25, 26, 52 | 18, 24 | 12 | 5,520 / 1,120 / 1,440 |
+| 2 | 35, 43, 48, 55 | 26, 37 | 11 | 5,840 / 800 / 1,440 |
+| 3 | 17, 28, 37 | 20, 43 | 12 | 5,840 / 880 / 1,360 |
+
+The test folds are the folds of the CV of 2026-11-15; pinned videos 01, 09, 12 are always in train.
+
+**Evaluated classes.** CholecSeg8k is evaluated on the 9 classes of Grammatikopoulou et al. and de Jong et al.:
+`data.excluded_classes` = Blood, Cystic Duct, Hepatic Vein, Liver Ligament are N/A in every metric
+([metrics_convention.md](metrics_convention.md) §1). Of the remaining 9:
+
+| Class | Test folds in which it is evaluable | Note |
 |---|---|---|
-| 0 | 18, 20, 24, 27 | 1680 |
-| 1 | 25, 26, 52 | 1440 |
-| 2 | 35, 43, 48, 55 | 1440 |
-| 3 | 17, 28, 37 | 1360 |
+| Connective Tissue | 0 | only in videos 01 and 12, both pinned to train: **never in a test fold** |
+| the other 8 classes | 4 | |
 
-**9 classi su 13 sono valutabili** (con le regole di §2):
+The test macro averages are therefore over **8 of the 9 classes** in every fold (to declare).
 
-| Classe | Video | Fold validi | Nota |
-|---|---|---|---|
-| Blood, Hepatic Vein, Liver Ligament | 1 | 0 | video bloccato in train |
-| Connective Tissue | 2 | 0 | entrambi i video (01 e 12) sono bloccati: contengono Blood e Hepatic Vein |
-| Cystic Duct | 3 | 1 (fold 3) | solo 2 frame in video17: stima molto rumorosa |
-| le altre 8 classi | 9-17 | 4 | |
+Pixel distribution of the populous classes in the held-out folds (share vs. the free videos): mean relative deviation
+11%, maximum 32% (Grasper); Background ±7%, Abdominal Wall ±9%, Liver ±17%, Fat ±22%, Gallbladder ±22%,
+Gastrointestinal Tract ±25%. With 14 free videos the deviation cannot reach zero.
 
-Distribuzione delle classi popolose (quota di pixel in validation rispetto ai video validabili): scostamento
-relativo medio 11%, massimo 32% (Grasper); Background ±7%, Abdominal Wall ±9%, Liver ±17%, Fat ±22%, Gallbladder
-±22%, Gastrointestinal Tract ±25%. Con 14 video validabili lo scostamento non può azzerarsi.
+The full per-fold distribution (frames, pixels and videos per class) is produced by the dataset-analysis notebook and
+reports in [docs/reports/dataset_validation/](reports/dataset_validation/).
 
-La distribuzione completa per fold (frame, pixel e video per classe in train e validation) si genera con il notebook
-`notebooks/kfold_validation.ipynb`, che produce anche un PDF in `docs/reports/kfold_validation/`.
+## 5. Configuration and launch
 
-## 5. Configurazione ed esecuzione
-
-Nel YAML del dataset (`configs/dataset/baseline/<dataset>.yaml`), sezione `data.split`:
+Dataset YAML (`configs/dataset/baseline/cholec_seg8k.yaml`), section `data.split`:
 
 ```yaml
 split:
-  strategy: kfold      # CholecSeg8k.  DSAD: official
+  strategy: kfold          # DSAD, SAR-RARP50: official; literature check: fixed
   group_by: video
   seed: 42
   n_folds: 4
-  fold_index: 0        # ogni job riceve il proprio fold
+  fold_index: 0            # every job gets its own fold
   test_ratio: 0.0
   balance: true
   n_restarts: 30
   balance_min_pixel_pct: 1.0
+  pin_exempt_classes: []
+  inner_validation:
+    enabled: true
+    n_groups: 2
+    distinct: true
+    seed: 42
+    n_restarts: 50
+    balance_min_pixel_pct: 0.0
+    ignore_classes: ${data.excluded_classes}
+  fixed:                   # used only with strategy=fixed
+    name: grammatikopoulou
+    test_videos: [12, 20, 48, 55]
+    validation: null       # no validation, as in the paper
 ```
 
-Gli script di lancio leggono la strategia dallo YAML:
+Other CholecSeg8k keys:
+
+- `data.excluded_classes`: classes left out of the evaluation (see above).
+- `data.training_classes`: `all` (default, train on 13 classes) or `evaluated` (train on the 9 evaluated classes: the
+  excluded classes are ignored in the loss and never predicted). Evaluation is identical in both cases.
+
+Launch scripts read the strategy from the YAML:
 
 ```bash
 cd /homes/cmininno/tesi/training_script/baseline
-./submitt_all.sh                          # kfold -> un job per fold; official -> un job per seed
-./submit_mask2former_pretrained.sh dsad   # idem per Mask2Former pretrainato
+DATASETS=cholec_seg8k MODELS="unet u_mamba" RUN_TAG=cvA ./submitt_all.sh   # kfold -> one job per fold and LR
+./submit_mask2former_pretrained.sh dsad                                  # official -> one job per seed
+RUN_TAG=cvA ./submit_dejong_mask2former.sh                               # Mask2Former R50, de Jong recipe
+SPLIT=grammatikopoulou ./submit_dejong_mask2former.sh                    # one run on the published split
 ```
 
-Override opzionali: `N_FOLDS`, `SEEDS`, `SPLIT_STRATEGY`, `EXTRA_ARGS`. Per ogni run si hanno nome W&B,
-tag, group e cartella dei checkpoint distinti (§7).
+Common options (environment variables): `RUN_TAG` (suffix of W&B run name / group, checkpoint folder and job name,
+`logging.run_tag`), `TRAIN_CLASSES=13|9` (CholecSeg8k only, `data.training_classes`), `DRY_RUN=1`, `EXTRA_ARGS`;
+`submitt_all.sh` also `DATASETS`, `MODELS`, `N_FOLDS`, `SEEDS`, `SPLIT_STRATEGY`; `submit_dejong_mask2former.sh` also
+`FOLDS`, `PRETRAIN=ade20k|imagenet`, `SMOKE=1`, `RESUME=1`.
 
-## 6. Seed sullo split ufficiale (DSAD, SAR-RARP50)
+## 6. Seeds on the official splits (DSAD, SAR-RARP50)
 
-- Lo split è quello ufficiale e non cambia. Si lanciano 3 training con `experiment.seed` = 42, 43, 44
-  (`experiment.seed_runs=true`, impostato dagli script).
-- **Cosa misura la varianza sui seed**: la casualità del training (inizializzazione, ordine dei batch, augmentation).
-  **Non** misura la variabilità dovuta alla scelta dei dati, che è ciò che stima la cross-validation. È la
-  differenza da dichiarare quando si confrontano le deviazioni standard dei diversi dataset.
-- **DSAD**: spleen è presente solo in train (108 frame) e manca sia dalla validation sia dal test: è N/A in tutti i
-  run. Oltre alla validation si valuta anche il **test** ufficiale (chiavi `final/test_last/*`, `final/test_best/*`).
-- **SAR-RARP50**: lo split ufficiale è train (video 1–40) / test (video 41–50, cartella `test/`). I run fatti prima
-  del 26/11/2026 usavano come validation la vecchia cartella `val/`, che conteneva il test: early stopping e best
-  checkpoint erano scelti sul test, quindi quei risultati non vanno usati. Ora:
-  - **test** = `test/` (video 41–50), mai usato durante il training. `val/`, se esiste accanto a `test/` (oggi è un
-    symlink), viene ignorata; viene letta come test solo se `test/` manca (vecchia struttura).
-  - **validation** = 20% degli interventi di train, `data.split.validation.ratio` nello YAML. L'unità è
-    l'**intervento** (`group_by: surgery`): `video_11/15/17/29_1` e `_2` sono lo stesso intervento e stanno
-    sempre insieme (40 interventi, 44 cartelle). Codice: [src/datasets/holdout.py](../src/datasets/holdout.py).
-  - **Criteri** (in ordine): 1) ogni classe presente in almeno 2 interventi è sia in train sia in validation;
-    2) la quota di pixel di **ogni** classe nella validation è vicina a quella su tutto il train (scostamento
-    relativo al quadrato, con lo stesso peso per tutte le classi: le classi rare, che pesano sul Dice macro, contano
-    quanto le popolose; `balance_min_pixel_pct: 0`), più un termine perché i frame in validation siano circa il 20%.
-    La ricerca è a scambi (validation ↔ train) da 50 partenze casuali deterministiche (seed 42, 43, ...).
-    Diversamente dal K-fold (§3), non c'è un vincolo 1/K sulla percentuale e si bilanciano anche le classi sotto
-    l'1% dei pixel, cioè tutte tranne Background, parti del tool e Thread.
-  - **Piano salvato** in `/work/tesi_cmininno/dataset/SARRARP50/splits/holdout_val20_seed42.json` (con le
-    tabelle dei pixel per intervento) e `.csv` (quote per classe). Lo crea
-    `scripts/make_sarrarp50_split.py` (circa 1,5 minuti); i training lo rileggono e falliscono se parametri o
-    interventi non coincidono. Con un altro `ratio` o `seed` si genera un altro file.
-  - **Risultato** (ratio 0.2, seed 42): validation = video 02, 13, 18, 19, 20, 24, 29 (_1 e _2), 33. Train: 32
-    interventi, 10439 frame; validation: 8 interventi, 2604 frame (20,0%); test: 10 video, 3252 frame. Scostamento
-    relativo della quota di pixel in validation: medio 1,7%, massimo 4,8% (Suturing needle); Catheter −1,1% (in 6
-    interventi di validation), Suction tool −0,7% (7), Clamps −0,4% (8). Tutte le 10 classi sono valutabili.
+- The split is the official one and does not change. Three trainings are launched with `experiment.seed` = 42, 43, 44
+  (`experiment.seed_runs=true`, set by the scripts).
+- **What the seed variance measures**: training randomness (initialisation, batch order, augmentation). It does **not**
+  measure the variability due to the choice of data, which is what cross-validation estimates. This difference must be
+  stated when comparing standard deviations across datasets.
+- **DSAD**: spleen is only in train (108 frames) and absent from both validation and test: N/A in every run. Besides
+  validation, the official **test** is evaluated (`final/test_last/*`, `final/test_best/*`).
+- **SAR-RARP50**: the official split is train (videos 1–40) / test (videos 41–50, folder `test/`). Runs made before
+  2026-11-26 used the old `val/` folder, which contained the test set, for validation: early stopping and best
+  checkpoint were chosen on the test, so those results must not be used. Now:
+  - **test** = `test/` (videos 41–50), never used during training.
+  - **Folders on /work** (since 2026-11-27): `train/` holds 32 surgeries, `val/` the 8 validation surgeries, `test/`
+    the 10 test videos. `val/` mirrors the plan on disk (`scripts/organize_sarrarp50_folders.py`; `--undo` moves
+    everything back into `train/`; move log in `docs/reports/dataset_validation/sarrarp50_folder_moves.log`). The plan
+    is always computed on the 40 official training surgeries (`train/` + `val/`); if `val/` does not match the plan,
+    training stops. A `val/` that links to `test/` is ignored, and a `val/` without `test/` is read as the test set
+    (old layouts).
+  - **validation** = 20% of the training surgeries, `data.split.validation.ratio` in the YAML. The unit is the
+    **surgery** (`group_by: surgery`): `video_11/15/17/29_1` and `_2` are the same surgery and always stay together
+    (40 surgeries, 44 folders).
+  - **Criteria** (in order): 1) every class present in at least 2 surgeries is in both train and validation; 2) the
+    pixel share of **every** class in validation is close to its share over the whole train set (squared relative
+    deviation, same weight for all classes: rare classes, which weigh on the macro Dice, count as much as populous ones;
+    `balance_min_pixel_pct: 0`), plus a term keeping the validation frames near 20%. Swap search (validation ↔ train)
+    from 50 deterministic random starts (seeds 42, 43, …). Unlike the K-fold (§3), there is no 1/K constraint and
+    classes below 1% of the pixels are balanced too, i.e. all but Background, tool parts and Thread.
+  - **Saved plan** in `/work/tesi_cmininno/dataset/SARRARP50/splits/holdout_val20_seed42.json` (with the per-surgery
+    pixel tables) and `.csv` (per-class shares). Created by `scripts/make_sarrarp50_split.py` (about 1.5 minutes);
+    training runs re-read it and fail if parameters or surgeries do not match. Another `ratio` or `seed` creates
+    another file.
+  - **Result** (ratio 0.2, seed 42): validation = videos 02, 13, 18, 19, 20, 24, 29 (_1 and _2), 33. Train: 32
+    surgeries, 10,439 frames; validation: 8 surgeries, 2,604 frames (20.0%); test: 10 videos, 3,252 frames. Relative
+    deviation of the validation pixel share: mean 1.7%, max 4.8% (Suturing needle); Catheter −1.1% (in 6 validation
+    surgeries), Suction tool −0.7% (7), Clamps −0.4% (8). All 10 classes are evaluable.
 
-## 7. Nomi, metriche e aggregazione
+## 7. Names, metrics and aggregation
 
-| Run | W&B run | group | tag | checkpoint |
+| Run | W&B run | group | tag | checkpoints |
 |---|---|---|---|---|
 | fold | `{exp}_lr{lr}_fold{k}` | `{exp}_lr{lr}_cv` | `fold:k` | `.../fold{k}` |
 | seed | `{exp}_lr{lr}_seed{s}` | `{exp}_lr{lr}_seeds` | `seed:s` | `.../seed{s}` |
+| fixed split | `{exp}_lr{lr}_{name}` | – | `fixed_split`, `split:{name}` | `.../{name}` |
 
-Per ogni run, a fine training si valutano i pesi dell'**ultima epoca** (`last`, con early stopping è l'epoca di
-arresto) e quelli del **miglior checkpoint** (`best`), con tutte le metriche, sulla validation e, dove c'è, sul test.
-Le classi N/A sono NaN e restano fuori dalle medie. Per ogni classe si riportano anche i **pixel assegnati** dal
-modello (`pred_pixels`): la regola per le classi N/A è che il loro Dice resta fuori dalla media anche se il modello le
-predice, e si riporta quanti pixel di validation vengono assegnati a quella classe.
+Suffixes added by `start_experiment.py`, so runs of different set-ups never share names or checkpoints (and never
+auto-resume from each other):
 
-Dopo i run:
+- CholecSeg8k only: `_train13cls` / `_train9cls` (run name, group, checkpoint subfolder `train{n}cls`; tag
+  `train_classes:{n}`), from `data.training_classes`.
+- `logging.run_tag` (e.g. `cvA` for the CV of 2026-11-28): `_<run_tag>` on run name and group, checkpoint subfolder
+  `<run_tag>`, tag `run:<run_tag>`.
+
+For every run, at the end of training the **last-epoch** weights (`last`; with early stopping the stopping epoch) and
+the **best checkpoint** (`best`) are evaluated with all metrics on validation and test. N/A classes are NaN and stay out
+of the averages. For every class the **pixels assigned** by the model (`pred_pixels`) are also reported. Results are
+also written to `final_results_lr<lr>.json` in the checkpoint folder ([metrics_convention.md](metrics_convention.md) §4).
+
+After the runs:
 
 ```bash
-/homes/cmininno/tesi/tesi_venv/bin/python cv_summary.py --group dsad_U-Net_lr1e-4_seeds   # o ..._cv per i fold
+/homes/cmininno/tesi/tesi_venv/bin/python cv_summary.py --group dsad_U-Net_lr1e-4_seeds        # or ..._cv for folds
+/homes/cmininno/tesi/tesi_venv/bin/python cv_summary.py --group-regex '^dsad_.*_seeds$' --no-wandb
 ```
 
-(usare il Python del venv del progetto: con altri interpreti i pacchetti dell'utente possono essere incompatibili
-con NumPy 2 e il log delle tabelle su W&B fallisce; i CSV e i valori scalari vengono comunque salvati.)
+(Use the project venv's Python: with other interpreters the user packages may be incompatible with NumPy 2 and logging
+tables to W&B fails; CSVs and scalars are saved anyway.) If a fold / seed was run more than once, the latest *finished*
+run wins.
 
-Per `best`, `last`, `test_best` e `test_last` produce: tabella macro, tabella per classe con valore per run, **media,
-deviazione standard (ddof=1) e numero di run validi**, tabella dei pixel assegnati con il numero di run in cui la
-classe è valutabile, e le epoche di best e di stop. CSV in `cv_summary/<group>/`, più la run `..._summary` su W&B.
+For `best`, `last`, `test_best` and `test_last` it writes to `cv_summary/<group>/`: `<tag>_macro.csv` (one row per run
++ mean, std (ddof=1), n_valid), `<tag>_per_class.csv`, `<tag>_pred_pixels.csv` (pixels assigned and number of runs in
+which the class is evaluable) and `epochs.csv` (best / stop epoch). With `--group-regex`, an `overview` CSV has one row
+per group. Unless `--no-wandb`, a W&B run `<group>_summary` (job type `cv_summary`) gets the tables and the scalars
+`cv/<tag>/<metric>_mean|_std|_n`.
 
-## 8. Limiti e punti aperti
+## 8. Limitations and open points
 
-- **Cholec: classi con pochi video.** 4 classi su 13 non sono valutabili e Cystic Duct lo è in un fold con due frame.
-  Le medie macro vanno dichiarate come calcolate sulle classi valutabili.
-- **Connective Tissue** non è valutabile: è presente solo in due video, che sono gli stessi bloccati in train per
-  Blood e Hepatic Vein. Valutarla richiederebbe di rinunciare ad allenare una di quelle classi in un fold.
-- **Video non validati.** I video bloccati in train (3 su 17) non sono mai in validation, nemmeno per le altre classi.
-- **Soglia di presenza.** Una classe con pochi pixel conta come presente; non c'è una soglia minima.
-- **Selezione sulla validation.** La best epoch è scelta sulla validation: il valore è leggermente ottimistico.
-  Anche `last` dipende dall'early stopping. Per DSAD il test ufficiale non entra nella scelta.
-- **Val loss.** Le classi viste solo in train producono falsi positivi in validation che la cross-entropy penalizza
-  sempre di più al crescere della sicurezza del modello: la val loss di Cholec resta alta. Per questo early stopping e
-  scelta del checkpoint usano il **Dice accumulato (`dice_acc`) di validazione**, non la loss.
+- **CholecSeg8k: classes in few videos.** Four classes are excluded from the evaluation and Connective Tissue is never
+  in a test fold: macro averages are over 8 of the 9 evaluated classes and must be declared as such.
+- **Pinned videos** (3 of 17) are never in test or validation, not even for the other classes.
+- **Small inner validation.** Two videos per fold: early stopping and LR choice rest on a small, noisy set.
+- **Presence threshold.** A class with very few pixels counts as present.
+- **Selection on validation.** The best epoch is chosen on validation; `last` also depends on early stopping. The test
+  never enters the selection.
+- **Validation loss.** Classes seen only in train produce validation false positives that cross-entropy penalises more
+  and more: the CholecSeg8k validation loss stays high. Early stopping and checkpoint selection therefore use the
+  **accumulated validation Dice (`dice_acc`)**, except for the de Jong recipe, which follows the paper (validation loss).
 
-## 9. Verifica
+## 9. Verification
 
-- Test automatici (`test/test_kfold.py`, `test_kfold_integration.py`, `test_kfold_distribution.py`,
-  `test_cv_summary.py`, `test_metric_manager.py`): partizione disgiunta e completa, video bloccati mai in validation,
-  copertura, riproducibilità con ordine rimescolato, il bilanciamento non peggiora la copertura e non aumenta il
-  costo, tabelle di distribuzione, aggregazione per fold e per seed, pixel assegnati alle classi N/A.
-- Il notebook `kfold_validation.ipynb` è stato eseguito con un dataset sintetico costruito dai numeri dei report
-  (stesso flusso, PDF compreso); non è stato ancora eseguito sulle maschere reali.
-- Lo smoke test su cluster (un fold di DSAD con U-Net, 2 epoche) è precedente al bilanciamento e ai seed.
-- Non ancora verificati: controllo su CholecSeg8k reale, `cv_summary.py` con W&B online dopo le ultime modifiche,
-  valutazione sul test di DSAD su cluster.
+- Automated tests (`test/test_kfold.py`, `test_kfold_integration.py`, `test_kfold_distribution.py`,
+  `test_kfold_inner_validation.py`, `test_cv_summary.py`, `test_metric_manager.py`, `test_sarrarp50_split.py`,
+  `test_training_protocol.py`, `test_final_evaluation.py`, `test_no_validation.py`, `test_train_classes.py`): disjoint and complete partition, pinned videos never held out, coverage,
+  reproducibility with shuffled order, balance does not worsen coverage or increase cost, inner validation, SAR-RARP50
+  folder / plan consistency, aggregation over folds and seeds, pixels assigned to N/A classes, final-results file.
+- The fold plan was computed on the real CholecSeg8k masks (`cholecseg8k_kfold_inner_folds.json`).
