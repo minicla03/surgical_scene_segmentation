@@ -3,7 +3,7 @@
 This document summarizes the setup used to run **U-Mamba** alongside the main `surgical_scene_segmentation` project.
 Because U-Mamba requires an older Python/PyTorch stack than the main project, it is installed in a **separate Conda environment**.
 
-https://github.com/bowang-lab/U-Mamba
+Repository: https://github.com/bowang-lab/U-Mamba
 ---
 
 ## 1. Create the Conda environment
@@ -38,7 +38,7 @@ Additional build dependencies:
 pip install packaging ninja
 ```
 
-The relevant environment configuration can be find into the repo: docs/env_umamba.yaml
+The full environment specification is in [env_umamba.yaml](env_umamba.yaml).
 
 ---
 
@@ -250,6 +250,9 @@ The final setup is:
 | NumPy | 1.26.4 |
 | BF16 | Not supported |
 | Environment | Separate `umamba` Conda environment |
+
+The same `umamba` environment was also used on an NVIDIA L40S for the latency benchmark
+([latency_evaluation.md](latency_evaluation.md)).
 
 The key modification required for the cluster hardware is the explicit addition of:
 
