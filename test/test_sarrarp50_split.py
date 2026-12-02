@@ -218,3 +218,54 @@ def test_yaml_validation_block_is_accepted(tmp_path):
     ds = SARRARP50Dataset(root=str(_make_root(tmp_path)))
     _, val, _ = ds.create_split("official", group_by="surgery", validation={**block, "n_restarts": 2})
     assert len(val) > 0
+
+
+# ---------------------------------------------------------------------------
+# val/ folder mirroring the plan (scripts/organize_sarrarp50_folders.py)
+# ---------------------------------------------------------------------------
+
+def _organize(root, *extra):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).parents[1] / "scripts" / "organize_sarrarp50_folders.py"
+    plan = root / "splits" / "holdout_val20_seed0.json"
+    return subprocess.run([sys.executable, str(script), "--root", str(root), "--plan", str(plan), *extra],
+                          capture_output=True, text=True, check=True)
+
+
+def test_val_folder_mirrors_the_plan_and_gives_the_same_split(tmp_path):
+    root = _make_root(tmp_path)
+    ds = SARRARP50Dataset(root=str(root))
+    train, val, test = ds.create_split("official", group_by="surgery", validation=_validation(tmp_path))
+    val_videos = {ds.samples[i]["video"] for i in val.indices}
+
+    _organize(root)
+    assert not (root / "val").is_symlink()
+    assert {p.name for p in (root / "val").iterdir()} == val_videos
+    assert (root / "test").is_dir() and len(list((root / "test").iterdir())) == len(TEST_VIDEOS)
+
+    ds2 = SARRARP50Dataset(root=str(root))
+    tr2, va2, te2 = ds2.create_split("official", group_by="surgery", validation=_validation(tmp_path))
+    key = lambda d, s: sorted((d.samples[i]["video"], d.samples[i]["frame"]) for i in s.indices)  # noqa: E731
+    assert key(ds2, va2) == key(ds, val) and key(ds2, tr2) == key(ds, train) and key(ds2, te2) == key(ds, test)
+    assert {ds2.samples[i]["split"] for i in va2.indices} == {"val"}
+
+    _organize(root, "--undo")
+    assert not (root / "val").exists()
+    assert len(SARRARP50Dataset(root=str(root))._get_split_indices("train")) == len(train) + len(val)
+
+
+def test_val_folder_not_matching_the_plan_is_rejected(tmp_path):
+    root = _make_root(tmp_path)
+    ds = SARRARP50Dataset(root=str(root))
+    _, val, _ = ds.create_split("official", group_by="surgery", validation=_validation(tmp_path))
+    val_surgeries = {ds.samples[i]["surgery"] for i in val.indices}
+    other = next(v for v in TRAIN_VIDEOS if surgery_of(v) not in val_surgeries)
+    (root / "val").unlink()
+    (root / "val").mkdir()
+    (root / "train" / other).rename(root / "val" / other)
+    with pytest.raises(ValueError, match="Reorganise"):
+        SARRARP50Dataset(root=str(root)).create_split(
+            "official", group_by="surgery", validation=_validation(tmp_path))

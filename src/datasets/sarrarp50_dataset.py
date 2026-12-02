@@ -41,6 +41,9 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         │   │       └── ...
         │   ├── ...
         │
+        ├── val/                            (optional: validation surgeries moved out of train/)
+        │   └── ...
+        │
         ├── test/                           (official test: video_41 ... video_50)
         │   └── ...
         │
@@ -48,13 +51,17 @@ class SARRARP50Dataset(BaseSegmentationDataset):
             └── holdout_val20_seed42.json
 
     SAR-RARP50 has no official validation set. ``create_split`` keeps the official test as the
-    test set and carves the validation out of the training surgeries (src.datasets.holdout).
-    ``video_XX_1`` and ``video_XX_2`` are the same surgery: every sample carries a ``surgery``
-    key and the surgeries, not the folders, are the split unit.
+    test set and carves the validation out of the official training surgeries
+    (src.datasets.holdout). ``video_XX_1`` and ``video_XX_2`` are the same surgery: every sample
+    carries a ``surgery`` key and the surgeries, not the folders, are the split unit.
 
-    A folder ``val/`` (old layout, where it held the official test) is read as the test set
-    only when ``test/`` does not exist; when both exist (e.g. ``val`` -> ``test`` symlink),
-    ``val/`` is ignored, so no video is indexed twice.
+    The official training set is ``train/`` + ``val/``: the plan is always computed on all 40
+    training surgeries. ``val/`` is only a mirror of the plan on disk
+    (scripts/organize_sarrarp50_folders.py); when it holds videos, they must be exactly the
+    validation surgeries of the plan, otherwise ``create_split`` fails.
+
+    Old layouts: ``val/`` is read as the test set when ``test/`` does not exist; a ``val/`` that
+    is a link to ``test/`` is ignored, so no video is indexed twice.
 
     The frames/ folders are produced once from the videos by
     scripts/extract_sarrarp50_frames.py (reading frames by seeking in the .avi
@@ -67,7 +74,10 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         "Clamps", "Catheter",
     ]
 
-    VALID_SPLITS = {"train", "test"}
+    VALID_SPLITS = {"train", "val", "test"}
+
+    # folder -> official SAR-RARP50 split (val/ holds official training surgeries)
+    OFFICIAL_SPLIT = {"train": "train", "val": "train", "test": "test"}
 
     def __init__(
         self,
@@ -102,9 +112,18 @@ class SARRARP50Dataset(BaseSegmentationDataset):
     # ------------------------------------------------------------------
     # Index
     # ------------------------------------------------------------------
+    def _val_is_own_folder(self) -> bool:
+        """``val/`` exists, ``test/`` exists too and ``val/`` is not a link to it."""
+        val, test = self.root / "val", self.root / "test"
+        return val.is_dir() and test.is_dir() and val.resolve() != test.resolve()
+
     def _split_dir(self, split: str) -> Path:
-        """Folder of an official split (``test`` falls back to the old ``val/`` folder)."""
+        """Folder of a split (``test`` falls back to the old ``val/`` folder)."""
         path = self.root / split
+        if split == "val" and not (
+            self._val_is_own_folder() and any(x.name.startswith("video_") for x in path.iterdir())
+        ):
+            raise FileNotFoundError(f"No validation folder distinct from test/ in {self.root}")
         if split == "test" and not path.exists() and (self.root / "val").is_dir():
             warnings.warn(
                 f"{self.root}/test not found: reading {self.root}/val as the official test set "
@@ -119,8 +138,8 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         return path
 
     def _build_all_index(self) -> None:
-        """Index the official train and test sets."""
-        for split in ("train", "test"):
+        """Index train/, val/ (when it is its own folder) and test/."""
+        for split in ("train", "val", "test"):
             try:
                 self._split_dir(split)
             except FileNotFoundError:
@@ -181,6 +200,7 @@ class SARRARP50Dataset(BaseSegmentationDataset):
 
                 self.samples.append({
                     "split": split,
+                    "official_split": self.OFFICIAL_SPLIT[split],
                     "video": video_dir.name,
                     "surgery": surgery,
                     "frame_path": frames_dir / f"{mask_path.stem}.jpg",
@@ -263,8 +283,12 @@ class SARRARP50Dataset(BaseSegmentationDataset):
     # Split
     # ------------------------------------------------------------------
     def _get_split_indices(self, split: str) -> List[int]:
-        """Return indices belonging to a specific official split."""
+        """Return indices of the samples read from one folder (train / val / test)."""
         return [idx for idx, sample in enumerate(self.samples) if sample["split"] == split]
+
+    def _official_indices(self, split: str) -> List[int]:
+        """Indices of an official split: 'train' = train/ + val/, 'test' = test/."""
+        return [i for i, sample in enumerate(self.samples) if sample["official_split"] == split]
 
     def holdout_plan(
         self,
@@ -296,7 +320,7 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         }
         path = self.holdout_path(val_ratio, seed, split_dir, split_file)
 
-        train_indices = self._get_split_indices("train")
+        train_indices = self._official_indices("train")
         if not train_indices:
             raise RuntimeError("No training samples: the validation is carved out of train/.")
         surgeries: Dict[str, List[int]] = {}
@@ -422,11 +446,18 @@ class SARRARP50Dataset(BaseSegmentationDataset):
         self.holdout_file = path
 
         val_surgeries = set(plan.groups()["validation"])
+        folder_val = {self.samples[i]["surgery"] for i in self._get_split_indices("val")}
+        if folder_val and folder_val != val_surgeries:
+            raise ValueError(
+                f"{self.root}/val holds {sorted(folder_val)}, but the plan {path} validates "
+                f"{sorted(val_surgeries)}. Reorganise the folders with "
+                f"scripts/organize_sarrarp50_folders.py --plan {path}."
+            )
         train_indices, val_indices = [], []
-        for index in self._get_split_indices("train"):
+        for index in self._official_indices("train"):
             target = val_indices if self.samples[index]["surgery"] in val_surgeries else train_indices
             target.append(index)
-        test_indices = self._get_split_indices("test")
+        test_indices = self._official_indices("test")
         if not test_indices:
             raise RuntimeError(f"No test samples found in {self.root}/test.")
 
