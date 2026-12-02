@@ -4,7 +4,14 @@ from typing import Optional
 
 import torch
 import torch.nn.functional as F
-from transformers import Mask2FormerConfig, Mask2FormerForUniversalSegmentation, SwinConfig, SwinModel
+from transformers import (
+    Mask2FormerConfig,
+    Mask2FormerForUniversalSegmentation,
+    ResNetBackbone,
+    ResNetConfig,
+    SwinConfig,
+    SwinModel,
+)
 
 from src.engine.losses import IGNORE_LABEL
 from src.models.pretrained_normalization import PRETRAINED_SOURCES
@@ -21,6 +28,18 @@ _SWIN_ARCH_KEYS = (
     "mlp_ratio",
     "qkv_bias",
     "use_absolute_embeddings",
+)
+
+# Same, for a ResNet backbone.
+_RESNET_ARCH_KEYS = (
+    "depths",
+    "hidden_sizes",
+    "embedding_size",
+    "layer_type",
+    "hidden_act",
+    "num_channels",
+    "downsample_in_first_stage",
+    "downsample_in_bottleneck",
 )
 
 
@@ -45,8 +64,8 @@ class Mask2FormerWrapper(torch.nn.Module):
                 ``"ade20k"``   -> whole model from ``checkpoint`` (backbone + pixel decoder +
                                   transformer decoder); only the class head is re-initialised;
                 ``"imagenet"`` -> same architecture as ``checkpoint``, randomly initialised, with
-                                  only the Swin backbone loaded from ``backbone_checkpoint``.
-            backbone_checkpoint: ImageNet Swin checkpoint (required for ``"imagenet"``). Its Swin
+                                  only the backbone (Swin or ResNet) loaded from ``backbone_checkpoint``.
+            backbone_checkpoint: ImageNet backbone checkpoint (required for ``"imagenet"``). Its
                 hyper-parameters must match the backbone of ``checkpoint``.
             num_queries: number of object queries. None keeps the checkpoint/default value (100).
                 Fewer queries keep the first ``num_queries`` rows of the (pretrained) query
@@ -114,6 +133,9 @@ class Mask2FormerWrapper(torch.nn.Module):
         keep their random initialisation. Any other missing/unexpected key is an error.
         """
         target_cfg = self.model.config.backbone_config
+        if target_cfg.model_type == "resnet":
+            self._load_imagenet_resnet(backbone_checkpoint)
+            return
         source_cfg = SwinConfig.from_pretrained(backbone_checkpoint)
         mismatched = [
             f"{key}: backbone={getattr(source_cfg, key, None)} vs mask2former={getattr(target_cfg, key, None)}"
@@ -142,6 +164,32 @@ class Mask2FormerWrapper(torch.nn.Module):
             f"[Mask2Former] ImageNet backbone loaded from {backbone_checkpoint}: "
             f"{len(state)} tensors; random init: pixel decoder, transformer decoder, "
             f"{len(result.missing_keys)} hidden_states_norms tensors.",
+            flush=True,
+        )
+
+    def _load_imagenet_resnet(self, backbone_checkpoint: str) -> None:
+        """ResNet version of ``_load_imagenet_backbone``: every weight and BatchNorm buffer."""
+        target_cfg = self.model.config.backbone_config
+        source_cfg = ResNetConfig.from_pretrained(backbone_checkpoint)
+        mismatched = [
+            f"{key}: backbone={getattr(source_cfg, key, None)} vs mask2former={getattr(target_cfg, key, None)}"
+            for key in _RESNET_ARCH_KEYS
+            if getattr(source_cfg, key, None) != getattr(target_cfg, key, None)
+        ]
+        if mismatched:
+            raise ValueError(
+                f"{backbone_checkpoint} is not the same ResNet as the Mask2Former backbone: "
+                + "; ".join(mismatched)
+            )
+
+        source, info = ResNetBackbone.from_pretrained(backbone_checkpoint, output_loading_info=True)
+        if info["missing_keys"]:
+            raise RuntimeError(f"{backbone_checkpoint}: missing weights {info['missing_keys'][:10]}")
+        state = source.state_dict()
+        self.model.model.pixel_level_module.encoder.load_state_dict(state, strict=True)
+        print(
+            f"[Mask2Former] ImageNet backbone loaded from {backbone_checkpoint}: "
+            f"{len(state)} tensors; random init: pixel decoder, transformer decoder.",
             flush=True,
         )
 

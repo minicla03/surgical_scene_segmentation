@@ -109,6 +109,61 @@ class TestHD95Schedule:
 
 
 # ---------------------------------------------------------------------------
+# ReduceLROnPlateau: stepped with the monitored validation metric
+# ---------------------------------------------------------------------------
+
+class TestPlateauScheduler:
+    def test_lr_halved_when_validation_loss_does_not_improve(self, tmp_path: Path):
+        from test.test_resume import NonImprovingLoss
+
+        ref: dict = {}
+        trainer = _build_components(tmp_path, max_epochs=4, loss_fn=NonImprovingLoss(ref))
+        ref["trainer"] = trainer
+        trainer.scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            trainer.optimizer, mode="min", factor=0.5, patience=0
+        )
+        trainer.fit()
+        # val loss: best at epoch 1, worse at 2, 3, 4 -> halved three times
+        assert trainer.optimizer.param_groups[0]["lr"] == pytest.approx(1e-3 / 8)
+
+    def test_unknown_scheduler_monitor_fails(self, tmp_path: Path):
+        trainer = _build_components(tmp_path)
+        with pytest.raises(ValueError, match="scheduler_monitor"):
+            trainer._resolve_scheduler_monitor("not_a_metric")
+
+
+# ---------------------------------------------------------------------------
+# Resize interpolation: configurable for the image, always nearest for the mask
+# ---------------------------------------------------------------------------
+
+class TestResizeInterpolation:
+    @pytest.mark.parametrize("interpolation", ["bilinear", "bicubic"])
+    def test_mask_keeps_only_existing_labels(self, interpolation):
+        cfg = OmegaConf.create({
+            "preprocessing": {
+                "image": {"size": [16, 24], "channel_first": True, "dtype": "float32",
+                          "normalize": True, "interpolation": interpolation},
+                "mask": {"channel_first": True, "dtype": "int64"},
+            },
+            "model": {"pretrained": {"enabled": False}},
+        })
+        rng = np.random.default_rng(0)
+        image = rng.integers(0, 256, size=(37, 53, 3), dtype=np.uint8)
+        mask = rng.integers(0, 3, size=(37, 53)).astype(np.int64) * 5      # labels 0, 5, 10
+        out = TransformFactory(cfg).build_test_transform()({"image": image, "mask": mask})
+        assert set(np.unique(np.asarray(out["mask"]))) <= {0, 5, 10}
+        assert tuple(np.asarray(out["image"]).shape[-2:]) == (16, 24)
+
+    def test_unknown_interpolation_fails(self):
+        cfg = OmegaConf.create({
+            "preprocessing": {"image": {"size": [16, 24], "interpolation": "lanczos"}, "mask": {}},
+            "model": {"pretrained": {"enabled": False}},
+        })
+        with pytest.raises(ValueError, match="interpolation"):
+            TransformFactory(cfg).build_test_transform()
+
+
+# ---------------------------------------------------------------------------
 # Normalization: fixed x / 255, independent of the content of the frame
 # ---------------------------------------------------------------------------
 

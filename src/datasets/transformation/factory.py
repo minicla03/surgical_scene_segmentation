@@ -193,18 +193,29 @@ class TransformFactory:
         if mask_cfg.get("channel_first", False):
             transforms.append(EnsureChannelFirstd(keys=["mask"], channel_dim="no_channel"))
 
+    # Image resize modes (preprocessing.image.interpolation); the mask is always resized with
+    # "nearest", so no label that is not in the ground truth is created.
+    RESIZE_INTERPOLATIONS = ("bilinear", "bicubic")
+
     @staticmethod
     def _add_resize(transforms: list, image_cfg: dict) -> None:
         size = image_cfg.get("size")
         if size is None:
             return
 
+        interpolation = str(image_cfg.get("interpolation", "bilinear")).lower()
+        if interpolation not in TransformFactory.RESIZE_INTERPOLATIONS:
+            raise ValueError(
+                f"preprocessing.image.interpolation must be one of "
+                f"{TransformFactory.RESIZE_INTERPOLATIONS}, got '{interpolation}'."
+            )
+
         height, width = size
         transforms.append(
             Resized(
                 keys=["image", "mask"],
                 spatial_size=(height, width),
-                mode=("bilinear", "nearest"),
+                mode=(interpolation, "nearest"),
             )
         )
 

@@ -126,6 +126,12 @@ class Trainer:
                 f"Available metrics: {sorted(available_metrics)}"
             )
 
+        # ReduceLROnPlateau is stepped with this validation metric (default: the early-stopping
+        # monitor); other schedulers ignore it.
+        self.scheduler_monitor = self._resolve_scheduler_monitor(
+            train_cfg.get("scheduler_monitor") or self.monitor
+        )
+
         if self.logger is not None and hasattr(self.logger, "set_monitor"):
             self.logger.set_monitor(self.monitor, self.monitor_mode)
 
@@ -336,6 +342,19 @@ class Trainer:
 
         return loss_value, metrics, per_class
 
+
+    def _resolve_scheduler_monitor(self, name: str) -> str:
+        per_epoch = getattr(self.metric_manager, "per_epoch_names", self.metric_names)
+        available = set(per_epoch) | {"loss"}
+        if name not in available:
+            raise ValueError(
+                f"train.scheduler_monitor '{name}' is not a validation metric. "
+                f"Available: {sorted(available)}"
+            )
+        return name
+
+    def _is_plateau_scheduler(self) -> bool:
+        return isinstance(self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
 
     def _hd95_due(self, epoch: int) -> bool:
         """Whether the validation of ``epoch`` computes HD95 during the training.
@@ -607,15 +626,12 @@ class Trainer:
         resumed_epoch: int,
     ) -> None:
         scheduler_stepped = checkpoint.get("scheduler_stepped")
-        is_plateau = isinstance(
-            self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
-        )
 
-        if is_plateau:
+        if self._is_plateau_scheduler():
             if scheduler_stepped is False or scheduler_stepped is None:
                 metrics = checkpoint.get("metrics") or {}
-                if self.monitor in metrics:
-                    self.scheduler.step(metrics[self.monitor])
+                if self.scheduler_monitor in metrics:
+                    self.scheduler.step(metrics[self.scheduler_monitor])
             return
 
         if scheduler_stepped is None:
@@ -850,7 +866,12 @@ class Trainer:
                     self.history.append(epoch_results)
 
                 if self.scheduler is not None:
-                    self.scheduler.step()
+                    if self._is_plateau_scheduler():
+                        # needs the validation metric: stepped only on validated epochs
+                        if epoch % self.eval_freq == 0:
+                            self.scheduler.step(last_epoch_metrics[self.scheduler_monitor])
+                    else:
+                        self.scheduler.step()
 
                 self._save_end_of_epoch_checkpoints(
                     epoch=epoch,

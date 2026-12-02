@@ -1,0 +1,45 @@
+# @package _global_
+# CholecSeg8k with the preprocessing and augmentation of de Jong et al. (arXiv 2412.03401, Sec. 2.4).
+# Split, classes and metrics: our CholecSeg8k config (supervisor decision: our 4-fold video CV,
+# not the 85/15 frame split of the paper).
+#
+# Stated by the paper: resize of frames and annotations to 512x512 with bicubic interpolation;
+# horizontal flip, vertical flip, blur, brightness, contrast, saturation, scaling, translation and
+# rotation, each with probability 50%.
+# NOT stated (chosen here, to be declared): the magnitudes below, the interpolation of the masks
+# (nearest: bicubic would create labels that do not exist).
+defaults:
+  - /dataset/baseline/cholec_seg8k
+  - _self_
+
+# Metrics at the network input (512x512), as de Jong et al. presumably did (2026-11-28, user
+# decision; de Jong only): NOT at the native 480x854 of the other CholecSeg8k runs, so these
+# numbers (HD95 / ASSD in 512-px units, aspect ratio of the resized frames) are not on the same
+# grid as U-Net / U-Mamba. To declare.
+evaluation:
+  native_resolution: false
+
+preprocessing:
+  image:
+    size: [512, 512]
+    interpolation: bicubic
+
+augmentation:
+  train:
+    enabled: true
+    horizontal_flip: {enabled: true, probability: 0.5}
+    vertical_flip:   {enabled: true, probability: 0.5}
+    gaussian_blur:   {enabled: true, probability: 0.5, sigmas: [0.8, 1.4]}
+    brightness:      {enabled: true, probability: 0.5, range: [-0.2, 0.2]}   # additive, image in [0, 1]
+    contrast:        {enabled: true, probability: 0.5, range: [0.8, 1.2]}    # gamma
+    color_jitter:                                                            # saturation only
+      enabled: true
+      probability: 0.5
+      brightness: 0.0
+      contrast: 0.0
+      saturation: 0.2
+      hue: 0.0
+    scaling:         {enabled: true, probability: 0.5, range: [-0.1, 0.1]}
+    translation:     {enabled: true, probability: 0.5, range: [-0.0625, 0.0625]}  # fraction of H, W
+    rotation:        {enabled: true, probability: 0.5, range: [-15, 15]}     # degrees
+    random_crop:     {enabled: false}

@@ -1,0 +1,100 @@
+# @package _global_
+# Training recipe of de Jong et al. (arXiv 2412.03401) for Mask2Former on CholecSeg8k.
+# Self-contained (no inheritance from training/baseline): ReduceLROnPlateau must not receive the
+# T_max of the cosine schedule, and Hydra cannot remove an inherited key.
+#
+# Stated by the paper: AdamW, initial LR 1e-4, batch size 2, LR halved after 10 epochs without
+# validation-loss improvement, early stopping after 25 epochs without improvement, CE + Dice.
+# The paper gives NO number of epochs for any model.
+# (the Mask2Former loss: class CE + mask BCE + Dice, computed by the model itself; `loss` below
+# is not used by Mask2Former and is kept only because the trainer instantiates it).
+# NOT stated (chosen here, to be declared): weight decay (PyTorch AdamW default 0.01), maximum
+# number of epochs (50: a cap, early stopping ends the training), mixed precision (as our other
+# runs), best checkpoint = lowest validation loss (the paper's early-stopping criterion).
+# Early stopping patience 25 as the paper (an earlier 10 was reverted before any run was submitted),
+# with the 50-epoch cap.
+
+train:
+  batch_size: 2
+  accumulation_steps: 1
+  max_epochs: 50
+  eval_freq: 1
+  num_workers: 4
+  pin_memory: true
+  persistent_workers: true
+  multiprocessing_context: "spawn"
+  precision: "16-mixed"
+  initialization: pretrained
+
+  early_stopping:
+    enabled: true
+    patience: 25        
+    monitor: loss       # validation loss, as the paper
+    mode: min
+    min_delta: 0.0
+
+  optimizer:
+    _target_: torch.optim.AdamW
+    lr: 1.0e-4
+    weight_decay: 1.0e-2
+
+  scheduler:
+    _target_: torch.optim.lr_scheduler.ReduceLROnPlateau
+    mode: min
+    factor: 0.5
+    patience: 10
+  scheduler_monitor: loss
+
+  scaler:
+    _target_: torch.cuda.amp.GradScaler
+
+  loss:
+    _target_: monai.losses.DiceFocalLoss
+    include_background: true
+    to_onehot_y: true
+    softmax: true
+    gamma: 2.0
+    batch: false
+    lambda_dice: 0.5
+    lambda_focal: 0.5
+    reduction: mean
+
+evaluation:
+  # same metrics as the other CholecSeg8k runs (docs/metrics_convention.md)
+  hd95_freq: 10
+
+  metrics:
+    dice:
+      _target_: monai.metrics.DiceMetric
+      include_background: true
+      reduction: mean
+
+    iou:
+      _target_: monai.metrics.MeanIoU
+      include_background: true
+      reduction: mean
+
+    hd95:
+      _target_: monai.metrics.HausdorffDistanceMetric
+      include_background: true
+      percentile: 95
+      reduction: mean
+
+    # Average symmetric surface distance (de Jong et al.), same conventions as HD95
+    # (src/metrics/metric_manager.py): N/A when the class is absent from the image, image
+    # diagonal when it is present but never predicted. Computed with HD95 (hd95_freq).
+    assd:
+      _target_: monai.metrics.SurfaceDistanceMetric
+      include_background: true
+      symmetric: true
+      distance_metric: euclidean
+      reduction: mean
+
+  foreground_only: false
+  save_predictions: false
+
+logging:
+  experiment_name: cholecseg8k_dejong
+  tags:
+    - cholecseg8k
+    - dejong

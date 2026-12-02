@@ -1,0 +1,13 @@
+# Same Mask2Former ResNet-50 and recipe as mask2former_r50.yaml (de Jong et al.), but only the
+# ResNet-50 is pretrained, on ImageNet-1k (torchvision IMAGENET1K_V1, converted by
+# scripts/convert_resnet50_torchvision.py); pixel and transformer decoder start from random init.
+# `checkpoint` (ADE20K dir) is used only for the architecture.
+defaults:
+  - /model/baseline/mask2former_r50@_here_
+  - _self_
+
+name: Mask2Former-R50-deJong-ImageNet     # own checkpoint directory and W&B model name
+
+pretrained:
+  source: imagenet
+  backbone_checkpoint: /work/tesi_cmininno/pretrained/resnet50-imagenet1k-v1-torchvision

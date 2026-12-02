@@ -13,6 +13,8 @@ import torch
 from transformers import (
     Mask2FormerConfig,
     Mask2FormerForUniversalSegmentation,
+    ResNetBackbone,
+    ResNetConfig,
     SwinConfig,
     SwinModel,
 )
@@ -228,3 +230,59 @@ class TestPretrainedNormalization:
         out = transform({"image": image, "mask": torch.zeros(1, 8, 8, dtype=torch.long)})
         # (0.75 - 0.5) / 0.25 = 1.0 with the ImageNet-backbone processor values.
         assert torch.allclose(torch.as_tensor(out["image"]), torch.ones(3, 8, 8))
+
+
+# ------------------------------------------------- ResNet backbone (de Jong)
+
+
+def _resnet_config(depths=(1, 1, 1, 1)) -> ResNetConfig:
+    return ResNetConfig(
+        embedding_size=8,
+        hidden_sizes=[16, 24, 32, 40],
+        depths=list(depths),
+        layer_type="bottleneck",
+        out_features=["stage1", "stage2", "stage3", "stage4"],
+    )
+
+
+@pytest.fixture(scope="module")
+def resnet_ckpts(tmp_path_factory):
+    root = tmp_path_factory.mktemp("resnet_ckpts")
+    torch.manual_seed(0)
+    cfg = Mask2FormerConfig(
+        backbone_config=_resnet_config(), num_labels=7, feature_size=32, mask_feature_size=32,
+        hidden_dim=32, encoder_feedforward_dim=64, encoder_layers=1, decoder_layers=2,
+        num_attention_heads=2, dim_feedforward=64, num_queries=10,
+    )
+    Mask2FormerForUniversalSegmentation(cfg).save_pretrained(root / "ade")
+    torch.manual_seed(1)
+    ResNetBackbone(_resnet_config()).save_pretrained(root / "imagenet")
+    torch.manual_seed(2)
+    ResNetBackbone(_resnet_config(depths=(1, 1, 2, 1))).save_pretrained(root / "wrong")
+    return {k: str(root / k) for k in ("ade", "imagenet", "wrong")}
+
+
+class TestImageNetResNetBackbone:
+    def _build(self, ckpts, backbone):
+        return Mask2FormerWrapper(
+            checkpoint=ckpts["ade"], num_labels=NUM_LABELS, pretrained=True,
+            pretrained_source="imagenet", backbone_checkpoint=ckpts[backbone],
+        )
+
+    def test_loads_every_backbone_tensor_including_batchnorm_buffers(self, resnet_ckpts):
+        model = self._build(resnet_ckpts, "imagenet")
+        expected = _state(ResNetBackbone.from_pretrained(resnet_ckpts["imagenet"]))
+        encoder = _state(model.model.model.pixel_level_module.encoder)
+        assert encoder.keys() == expected.keys()
+        for key in expected:
+            assert torch.equal(encoder[key], expected[key]), key
+
+    def test_rejects_a_different_resnet(self, resnet_ckpts):
+        with pytest.raises(ValueError, match="depths"):
+            self._build(resnet_ckpts, "wrong")
+
+    def test_forward_runs(self, resnet_ckpts):
+        model = self._build(resnet_ckpts, "imagenet")
+        scores, loss = model(torch.randn(2, 3, 64, 64), torch.randint(0, NUM_LABELS, (2, 1, 64, 64)))
+        assert scores.shape == (2, NUM_LABELS, 64, 64)
+        assert torch.isfinite(loss)

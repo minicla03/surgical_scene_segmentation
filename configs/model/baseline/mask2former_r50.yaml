@@ -1,0 +1,39 @@
+# Mask2Former ResNet-50 with ADE20K weights, as in de Jong et al. (arXiv 2412.03401, Table 1).
+# The ADE20K weights come from MMSegmentation (mask2former_r50_8xb2-160k_ade20k-512x512, the
+# toolbox the paper cites), converted to the HF format by scripts/convert_mask2former_r50_mmseg.py
+# and loaded by the usual Mask2FormerWrapper. All layers are trained ("fully unfrozen weights").
+# Recipe: configs/training/dejong/cholec_seg8k.yaml + configs/dataset/dejong/cholec_seg8k.yaml
+name: Mask2Former-R50-deJong
+family: transformer
+task: semantic_segmentation
+
+implementation:
+  # https://huggingface.co/docs/transformers/model_doc/mask2former
+  source: huggingface
+  framework: transformers
+  class: Mask2FormerForUniversalSegmentation
+  repository: facebook/mask2former
+
+pretrained:
+  enabled: true
+  # ade20k: whole Mask2Former (ResNet-50 + pixel decoder + transformer decoder) from `checkpoint`;
+  # only the class head is re-initialised (150 ADE20K classes -> data.num_classes).
+  source: ade20k
+  checkpoint: /work/tesi_cmininno/pretrained/mask2former-r50-ade-semantic-mmseg
+  backbone_checkpoint: null      # used only by source=imagenet
+  # (x / 255 - mean) / std with the ImageNet statistics of MMSegmentation, read from the
+  # preprocessor_config.json written by the conversion script.
+  normalization:
+    enabled: true
+    mean: null
+    std: null
+
+architecture:
+  _target_: src.models.mask2former_wrapper.Mask2FormerWrapper
+  checkpoint: ${model.pretrained.checkpoint}
+  pretrained: ${model.pretrained.enabled}
+  pretrained_source: ${model.pretrained.source}
+  backbone_checkpoint: ${model.pretrained.backbone_checkpoint}
+  num_labels: ${data.num_classes}
+  num_queries: null              # null = checkpoint default (100); e.g. 20-50 to reduce capacity
+  freeze_backbone_stages: 0      # all layers trained, as the paper (freezing is Swin-only)
