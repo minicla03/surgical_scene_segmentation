@@ -9,6 +9,12 @@ Rules implemented here:
 * A class present in >= 2 groups is spread so that, whenever possible, a fold
   has it in validation AND in train. The class is therefore evaluable in
   ``min(K, groups_with_class)`` folds at best.
+* ``pin_exempt_classes``: single-group classes that do NOT pin their group (e.g. a class
+  excluded from the evaluation, whose group holds another class that must rotate).
+* ``inner_validation``: the held-out fold becomes the TEST of that fold and the validation
+  (early stopping, LR / epoch selection) is carved out of the fold's train groups with
+  :func:`src.datasets.holdout.plan_holdout` (balanced on the class pixels; pinned groups stay
+  in train). Selection and evaluation then never use the same videos.
 * Optionally a test set is carved out *before* the K-fold, with priority
   train > validation > test: it never removes the groups a class needs to be
   trained and validated.
@@ -71,6 +77,9 @@ class KFoldPlan:
     targets: np.ndarray             # (C,) max achievable number of evaluable folds
     group_pixels: np.ndarray | None = None   # (G, C) class pixels per group (if known)
     balance_cost: float | None = None        # distribution-balance cost of the chosen folds
+    pin_exempt: list[int] | None = None      # classes that did not pin their group
+    inner_val: list[list[int]] | None = None  # inner validation groups of every fold
+    inner_params: dict[str, Any] | None = None
 
     # ---------------- derived views ----------------
 
@@ -79,40 +88,63 @@ class KFoldPlan:
         mask[self.test] = False
         return mask
 
+    @property
+    def has_inner_validation(self) -> bool:
+        return self.inner_val is not None
+
+    def _positions(self, fold_index: int) -> dict[str, list[int]]:
+        """Group positions of train / validation / test for one fold."""
+        self._check_fold(fold_index)
+        held_out = set(self.val_folds[fold_index])
+        test = set(self.test)
+        if self.inner_val is not None:
+            val = set(self.inner_val[fold_index])
+            test = held_out            # the fold is the test; the plan has no global test
+        else:
+            val = held_out
+        n = len(self.group_ids)
+        return {
+            "train": [g for g in range(n) if g not in val and g not in test],
+            "validation": sorted(val),
+            "test": sorted(test),
+        }
+
     def evaluable_matrix(self) -> np.ndarray:
-        """(K, C) bool: class c has pixels in the validation AND train of fold k."""
-        return _evaluable_matrix(self.presence, self._non_test(), self.val_folds)
+        """(K, C) bool: class c has pixels in the held-out fold k AND in the train of fold k.
+
+        The held-out fold is the validation (default) or the test (``inner_validation``).
+        """
+        if self.inner_val is None:
+            return _evaluable_matrix(self.presence, self._non_test(), self.val_folds)
+        out = np.zeros((self.n_folds, self.presence.shape[1]), dtype=bool)
+        for k in range(self.n_folds):
+            pos = self._positions(k)
+            out[k] = self.presence[pos["test"]].any(0) & self.presence[pos["train"]].any(0)
+        return out
 
     def evaluable_classes(self, fold_index: int) -> np.ndarray:
-        """(C,) bool mask of the classes that can be evaluated in ``fold_index``.
+        """(C,) bool mask of the classes that can be evaluated on the VALIDATION of ``fold_index``.
 
         The other classes must be reported as NaN for that fold.
         """
         self._check_fold(fold_index)
-        return self.evaluable_matrix()[fold_index]
+        if self.inner_val is None:
+            return self.evaluable_matrix()[fold_index]
+        pos = self._positions(fold_index)
+        return self.presence[pos["validation"]].any(0) & self.presence[pos["train"]].any(0)
 
     def train_classes(self, fold_index: int) -> np.ndarray:
         """(C,) bool: class c has pixels in the train groups of ``fold_index``.
 
-        These are the classes that can be evaluated on the held-out test set with the model
-        of that fold (a class absent from the test ground truth is N/A anyway).
+        These are the classes that can be evaluated on the test set with the model of that
+        fold (a class absent from the test ground truth is N/A anyway).
         """
-        self._check_fold(fold_index)
-        train = self._non_test()
-        train[list(self.val_folds[fold_index])] = False
-        return self.presence[train].any(0)
+        return self.presence[self._positions(fold_index)["train"]].any(0)
 
     def groups_for(self, fold_index: int) -> dict[str, list[str]]:
         """Group ids of train / validation / test for one fold."""
-        self._check_fold(fold_index)
-        val = set(self.val_folds[fold_index])
-        test = set(self.test)
         ids = self.group_ids
-        return {
-            "train": [ids[g] for g in range(len(ids)) if g not in val and g not in test],
-            "validation": [ids[g] for g in sorted(val)],
-            "test": [ids[g] for g in sorted(test)],
-        }
+        return {split: [ids[g] for g in pos] for split, pos in self._positions(fold_index).items()}
 
     def _check_fold(self, fold_index: int) -> None:
         if not 0 <= fold_index < self.n_folds:
@@ -138,10 +170,11 @@ class KFoldPlan:
                 "valid_fold_ids": [int(k) for k in np.flatnonzero(evaluable[:, c])],
                 "in_test": bool(test_presence[c]),
             }
+            held_out_name = "test" if self.inner_val is not None else "val"
             for k, val in enumerate(self.val_folds):
                 in_val = bool(self.presence[val, c].any()) if val else False
                 row[f"fold{k}"] = "ok" if evaluable[k, c] else (
-                    "n/a (not in val)" if not in_val else "n/a (not in train)"
+                    f"n/a (not in {held_out_name})" if not in_val else "n/a (not in train)"
                 )
             rows.append(row)
         return pd.DataFrame(rows)
@@ -157,6 +190,8 @@ class KFoldPlan:
                 row[f"{split}_videos"] = len(ids)
                 row[f"{split}_frames"] = int(sum(self.group_sizes[index[g]] for g in ids))
             row["validation_ids"] = groups["validation"]
+            if self.inner_val is not None:
+                row["test_ids"] = groups["test"]
             rows.append(row)
         return pd.DataFrame(rows)
 
@@ -168,12 +203,17 @@ class KFoldPlan:
             "balance_cost": self.balance_cost,
             "class_names": self.class_names,
             "pinned_train": [self.group_ids[g] for g in self.pinned],
+            "pin_exempt_classes": [self.class_names[c] for c in (self.pin_exempt or [])],
+            "inner_validation": self.inner_params,
             "test": [self.group_ids[g] for g in self.test],
             "folds": [
                 {"fold": k, **self.groups_for(k),
                  "evaluable_classes": [
                      self.class_names[c] for c in np.flatnonzero(self.evaluable_classes(k))
-                 ]}
+                 ],
+                 "test_evaluable_classes": [
+                     self.class_names[c] for c in np.flatnonzero(self.evaluable_matrix()[k])
+                 ] if self.inner_val is not None else []}
                 for k in range(self.n_folds)
             ],
         }
@@ -210,9 +250,11 @@ def _coverage_targets(
     return np.where(reachable, np.minimum(free_count, n_folds), 0)
 
 
-def _select_pinned(presence: np.ndarray) -> tuple[list[int], dict[int, list[int]]]:
-    """Groups holding a class that exists in exactly one group."""
-    single = np.flatnonzero(presence.sum(0) == 1)
+def _select_pinned(
+    presence: np.ndarray, exempt: Sequence[int] = ()
+) -> tuple[list[int], dict[int, list[int]]]:
+    """Groups holding a class that exists in exactly one group (``exempt`` classes excluded)."""
+    single = [c for c in np.flatnonzero(presence.sum(0) == 1) if int(c) not in set(exempt)]
     reasons: dict[int, list[int]] = {}
     for c in single:
         g = int(np.flatnonzero(presence[:, c])[0])
@@ -403,6 +445,83 @@ def _greedy_repair(
     return [sorted(f) for f in folds]
 
 
+def _class_indices(names: Sequence[str], class_names: Sequence[str], option: str) -> list[int]:
+    unknown = [n for n in names if str(n) not in class_names]
+    if unknown:
+        raise ValueError(f"{option}: unknown classes {unknown}. Known: {list(class_names)}")
+    return sorted(class_names.index(str(n)) for n in names)
+
+
+def _add_inner_validation(plan: KFoldPlan, options: dict[str, Any], seed: int) -> None:
+    """Carve ``n_groups`` validation groups out of the train of every fold (in place)."""
+    from src.datasets.holdout import plan_holdout
+
+    known = {"n_groups", "seed", "n_restarts", "balance_min_pixel_pct", "ignore_classes", "size_weight",
+             "distinct"}
+    unknown = sorted(set(options) - known)
+    if unknown:
+        raise ValueError(f"Unknown inner_validation keys: {unknown}. Known: {sorted(known)}")
+    n_groups = int(options.get("n_groups", 2))
+    if n_groups < 1:
+        raise ValueError(f"inner_validation.n_groups must be >= 1, got {n_groups}.")
+    ignore = _class_indices(list(options.get("ignore_classes") or []), plan.class_names,
+                            "inner_validation.ignore_classes")
+    params = {
+        "n_groups": n_groups,
+        "seed": int(options.get("seed", seed)),
+        "n_restarts": int(options.get("n_restarts", 50)),
+        "balance_min_pixel_pct": float(options.get("balance_min_pixel_pct", 0.0)),
+        "size_weight": float(options.get("size_weight", 0.5)),
+        "ignore_classes": [plan.class_names[c] for c in ignore],
+        # True: a group already used as validation in an earlier fold is kept in train in the
+        # later folds, so the validation rotates (every group validates at most once) as long
+        # as enough unused candidates remain; otherwise reuse is allowed for that fold.
+        "distinct": bool(options.get("distinct", False)),
+    }
+    pixels = plan.group_pixels if plan.group_pixels is not None else plan.presence.astype(np.int64)
+    pinned_ids = {plan.group_ids[g] for g in plan.pinned}
+    index = {g: i for i, g in enumerate(plan.group_ids)}
+
+    inner: list[list[int]] = []
+    used: set[str] = set()
+    for k in range(plan.n_folds):
+        held_out = set(plan.val_folds[k])
+        train = [g for g in range(len(plan.group_ids)) if g not in held_out]
+        ids = [plan.group_ids[g] for g in train]
+        free = [g for g in ids if g not in pinned_ids]
+        if n_groups >= len(free):
+            raise ValueError(
+                f"Fold {k}: inner_validation.n_groups={n_groups} needs more than the "
+                f"{len(free)} train groups that are not pinned."
+            )
+        keep = pinned_ids & set(ids)
+        if params["distinct"]:
+            unused = [g for g in free if g not in used]
+            if len(unused) > n_groups:      # enough fresh candidates (and one left for train)
+                keep |= used & set(ids)
+        holdout = plan_holdout(
+            group_pixels=pixels[train],
+            group_ids=ids,
+            class_names=plan.class_names,
+            val_ratio=n_groups / len(train),
+            seed=params["seed"],
+            group_sizes=plan.group_sizes[train],
+            n_restarts=params["n_restarts"],
+            balance_min_pixel_pct=params["balance_min_pixel_pct"],
+            size_weight=params["size_weight"],
+            force_train=sorted(keep),
+            ignore_classes=ignore,
+        )
+        val_ids = holdout.groups()["validation"]
+        if len(val_ids) != n_groups:
+            raise RuntimeError(f"Fold {k}: {len(val_ids)} inner validation groups, expected {n_groups}.")
+        used |= set(val_ids)
+        inner.append(sorted(index[g] for g in val_ids))
+
+    plan.inner_val = inner
+    plan.inner_params = params
+
+
 # ============================================================
 # PUBLIC API
 # ============================================================
@@ -419,6 +538,8 @@ def plan_kfold(
     n_restarts: int = 30,
     balance_min_pixel_pct: float = 1.0,
     size_weight: float = 0.5,
+    pin_exempt_classes: Sequence[str] = (),
+    inner_validation: dict[str, Any] | None = None,
 ) -> KFoldPlan:
     """Assign groups to pinned-train / test / K validation folds.
 
@@ -436,6 +557,11 @@ def plan_kfold(
         n_restarts: number of deterministic restarts (seed, seed+1, ...) when balancing.
         balance_min_pixel_pct: classes below this % of the pixels do not enter the balance.
         size_weight: weight of the fold-size term in the balance cost.
+        pin_exempt_classes: names of single-group classes that must not pin their group.
+        inner_validation: ``{"n_groups": int, "seed": int, "n_restarts": int,
+            "balance_min_pixel_pct": float, "ignore_classes": [names]}``; when given, every
+            held-out fold is the test of that fold and ``n_groups`` validation groups are carved
+            out of its train (see the module docstring). Not combinable with ``test_ratio``.
     """
     presence = np.asarray(presence).astype(bool)
     group_ids = [str(g) for g in group_ids]
@@ -452,6 +578,12 @@ def plan_kfold(
         raise ValueError(f"n_folds must be >= 2, got {n_folds}.")
     if not 0.0 <= test_ratio < 1.0:
         raise ValueError(f"test_ratio must be in [0, 1), got {test_ratio}.")
+    if inner_validation is not None and test_ratio > 0:
+        raise ValueError(
+            "inner_validation makes every held-out fold the test set: it cannot be combined "
+            f"with a global test_ratio ({test_ratio})."
+        )
+    exempt = _class_indices(pin_exempt_classes, class_names, "pin_exempt_classes")
 
     sizes = (
         np.ones(len(group_ids), dtype=np.int64)
@@ -472,7 +604,7 @@ def plan_kfold(
             raise ValueError(f"group_pixels must have shape {presence.shape}, got {pixels.shape}.")
         pixels = pixels[order]
 
-    pinned, pinned_reasons = _select_pinned(presence)
+    pinned, pinned_reasons = _select_pinned(presence, exempt)
     pinned_set = set(pinned)
     candidates = [g for g in range(len(group_ids)) if g not in pinned_set]
 
@@ -527,7 +659,10 @@ def plan_kfold(
         targets=targets,
         group_pixels=pixels,
         balance_cost=best_key[1] if cost_fn is not None else None,
+        pin_exempt=exempt,
     )
+    if inner_validation is not None:
+        _add_inner_validation(plan, dict(inner_validation), seed)
 
     achieved = plan.evaluable_matrix().sum(0)
     short = np.flatnonzero(achieved < targets)
@@ -605,8 +740,22 @@ def build_kfold_plan(
         group_pixels=pixels if bool(_config_get(split_config, "balance", True)) else None,
         n_restarts=int(_config_get(split_config, "n_restarts", 30)),
         balance_min_pixel_pct=float(_config_get(split_config, "balance_min_pixel_pct", 1.0)),
+        pin_exempt_classes=list(_config_get(split_config, "pin_exempt_classes", None) or []),
+        inner_validation=_inner_validation_config(_config_get(split_config, "inner_validation", None)),
     )
     return plan, groups
+
+
+def _inner_validation_config(value: Any) -> dict[str, Any] | None:
+    """None / {enabled: false} -> disabled; otherwise the options without ``enabled``."""
+    if value is None:
+        return None
+    options = {str(k): v for k, v in dict(value).items()}
+    if not options.pop("enabled", True):
+        return None
+    if "ignore_classes" in options and options["ignore_classes"] is not None:
+        options["ignore_classes"] = [str(c) for c in options["ignore_classes"]]
+    return options
 
 
 def resolve_kfold_splits(

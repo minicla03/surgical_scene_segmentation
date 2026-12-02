@@ -347,6 +347,8 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
         balance: bool = True,
         n_restarts: int = 30,
         balance_min_pixel_pct: float = 1.0,
+        pin_exempt_classes=None,
+        inner_validation=None,
     ) -> tuple[Subset, Subset, Subset | None]:
         """Create train, validation and optional test splits."""
 
@@ -365,6 +367,8 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
                 balance=balance,
                 n_restarts=n_restarts,
                 balance_min_pixel_pct=balance_min_pixel_pct,
+                pin_exempt_classes=pin_exempt_classes,
+                inner_validation=inner_validation,
             )
 
         if strategy == "official":

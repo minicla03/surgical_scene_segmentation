@@ -234,6 +234,8 @@ def plan_holdout(
     balance_min_pixel_pct: float = 0.0,
     size_weight: float = 0.5,
     max_iterations: int = 1000,
+    force_train: Sequence[str] = (),
+    ignore_classes: Sequence[int] = (),
 ) -> HoldoutPlan:
     """Choose ``round(val_ratio * G)`` validation groups balanced on the class pixel shares.
 
@@ -248,6 +250,9 @@ def plan_holdout(
         balance_min_pixel_pct: classes below this % of all pixels are not balanced (still
             covered). 0 balances every class.
         size_weight: weight of the validation-size term in the cost.
+        force_train: group ids that must stay in train (e.g. the groups the K-fold pinned).
+        ignore_classes: class indices left out of pinning, coverage and balance (e.g. classes
+            excluded from the evaluation). They stay in ``group_pixels`` for the reports.
     """
     pixels = np.asarray(group_pixels, dtype=np.int64)
     group_ids = [str(g) for g in group_ids]
@@ -273,7 +278,23 @@ def plan_holdout(
     presence = pixels > 0
     n_groups = len(group_ids)
 
+    ignore = sorted({int(c) for c in ignore_classes})
+    if any(not 0 <= c < len(class_names) for c in ignore):
+        raise ValueError(f"ignore_classes {ignore} out of range for {len(class_names)} classes.")
+    unknown = sorted(set(map(str, force_train)) - set(group_ids))
+    if unknown:
+        raise ValueError(f"force_train groups not in group_ids: {unknown}")
+    # the ignored classes do not drive pinning, coverage or balance
+    planning_pixels = pixels.copy()
+    planning_pixels[:, ignore] = 0
+    presence = planning_pixels > 0
+
     pinned, pinned_reasons = _select_pinned(presence)
+    for gid in sorted(set(map(str, force_train))):
+        g = group_ids.index(gid)
+        if g not in pinned_reasons:
+            pinned_reasons[g] = []
+    pinned = sorted(pinned_reasons)
     pinned_set = set(pinned)
     free = [g for g in range(n_groups) if g not in pinned_set]
     n_val = int(round(val_ratio * n_groups))
@@ -286,11 +307,12 @@ def plan_holdout(
         )
 
     targets = _coverage_targets(presence, free, pinned, 1) > 0      # classes that can be evaluated
-    balanced = _balanced_classes(pixels, balance_min_pixel_pct)
+    balanced = _balanced_classes(planning_pixels, balance_min_pixel_pct)
+    balanced[ignore] = False
     pres = presence.astype(np.int64)
     total_presence = pres.sum(0)
 
-    px = pixels.astype(np.float64)
+    px = planning_pixels.astype(np.float64)
     pool_share = px.sum(0) / px.sum()
     frames = sizes.astype(np.float64)
     target_frames = val_ratio * frames.sum()

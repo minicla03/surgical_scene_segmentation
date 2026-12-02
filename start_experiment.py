@@ -166,6 +166,13 @@ def main(cfg: DictConfig):
                 "balance": split_cfg.get("balance", True),
                 "n_restarts": split_cfg.get("n_restarts", 30),
                 "balance_min_pixel_pct": split_cfg.get("balance_min_pixel_pct", 1.0),
+                # optional (src/datasets/kfold.py): only passed when set, so datasets whose
+                # create_split does not know them keep working
+                **{
+                    key: OmegaConf.to_container(split_cfg[key], resolve=True)
+                    for key in ("pin_exempt_classes", "inner_validation")
+                    if split_cfg.get(key) is not None
+                },
             })
 
         elif split_cfg.strategy == "official" and split_cfg.get("validation") is not None:
@@ -338,6 +345,10 @@ def main(cfg: DictConfig):
             loss_fn=loss_fn,
             scaler=scaler,
             metric_manager=metric_manager,
+            # train metrics on the fold's train classes, not on the validation mask
+            train_evaluable_classes=(
+                kfold_plan.train_classes(fold_index) if kfold_plan is not None else None
+            ),
             cfg=cfg,
             device=device,
             logger=logger,

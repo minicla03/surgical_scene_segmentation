@@ -57,6 +57,7 @@ class Trainer:
         device: torch.device,
         logger: Any | None = None,
         dataloader_generator: torch.Generator | None = None,
+        train_evaluable_classes: Any | None = None,
     ) -> None:
 
         self.model = model.to(device)
@@ -67,6 +68,10 @@ class Trainer:
         self.loss_fn = loss_fn
         self.scaler = scaler
         self.metric_manager = metric_manager
+        # Class mask of the TRAIN metrics (e.g. K-fold: the classes of the fold's train set).
+        # None = every class with ground truth. The metric manager holds the validation mask; it
+        # is swapped for this one during train_epoch and restored afterwards.
+        self.train_evaluable_classes = train_evaluable_classes
         self.cfg = cfg
         self.device = device
         self.logger = logger
@@ -239,6 +244,15 @@ class Trainer:
     def train_epoch(self, epoch: int) -> tuple[float, dict[str, float], dict[str, float]]:
         
         self.model.train()
+        val_mask = self.metric_manager.evaluable_classes
+        self.metric_manager.set_evaluable_classes(self.train_evaluable_classes)
+        try:
+            return self._train_epoch(epoch)
+        finally:
+            self.metric_manager.set_evaluable_classes(val_mask)
+
+    def _train_epoch(self, epoch: int) -> tuple[float, dict[str, float], dict[str, float]]:
+        """Train metrics: diagnostic only (augmented images, train mode, input resolution)."""
         self.metric_manager.reset()
 
         self.optimizer.zero_grad(set_to_none=True)

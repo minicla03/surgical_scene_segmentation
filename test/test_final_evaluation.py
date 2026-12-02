@@ -274,3 +274,32 @@ class TestValidateAsTestPass:
         loss, metrics, _, _ = trainer.validate(1, extra=True, loader=empty)
         assert loss == 0.0
         assert np.isnan(metrics["dice_acc"])
+
+
+# ---------------------------------------------------------------------------
+# train metrics use the train classes, not the validation mask
+# ---------------------------------------------------------------------------
+
+def test_train_epoch_uses_train_mask_and_restores_validation_mask(tmp_path):
+    import math
+
+    trainer = _build_components(tmp_path, max_epochs=1)
+    val_mask = [True, False, True, True]              # class 1 not evaluable in validation
+    trainer.metric_manager.set_evaluable_classes(val_mask)
+    trainer.train_evaluable_classes = [True, True, True, True]
+
+    _, _, train_per_class = trainer.train_epoch(1)
+    assert not math.isnan(train_per_class["dice_acc_class_cls_1"])     # evaluated in train
+    assert trainer.metric_manager.evaluable_classes == val_mask          # restored
+
+    _, _, val_per_class, _ = trainer.validate(1)
+    assert math.isnan(val_per_class["dice_acc_class_cls_1"])
+
+
+def test_train_mask_defaults_to_every_class_with_ground_truth(tmp_path):
+    import math
+
+    trainer = _build_components(tmp_path, max_epochs=1)
+    trainer.metric_manager.set_evaluable_classes([True, False, True, True])
+    _, _, train_per_class = trainer.train_epoch(1)
+    assert not math.isnan(train_per_class["dice_acc_class_cls_1"])
