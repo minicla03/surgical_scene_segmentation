@@ -50,6 +50,17 @@ data:
     val_ratio: 0.3
 
 # ============================================================
+# EVALUATION
+# ============================================================
+
+evaluation:
+  # Metrics against the native 480x854 annotation for every model (the predictions are cropped
+  # of the padding and upsampled bilinearly; src/engine/trainer.py::to_native_resolution), so
+  # models with different input resolutions (240x432, 512x512) are compared on the same pixels
+  # and HD95 is in native pixels. The loss stays at the input resolution.
+  native_resolution: true
+
+# ============================================================
 # PREPROCESSING
 # ============================================================
 

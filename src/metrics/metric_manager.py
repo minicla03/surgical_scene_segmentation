@@ -192,16 +192,19 @@ class MetricManager:
     # Update
     # ------------------------------------------------------------------
     def update(
-        self, predictions: torch.Tensor, targets: torch.Tensor, extra: bool = True
+        self, predictions: torch.Tensor, targets: torch.Tensor, extra: bool = True,
+        native: bool = False,
     ) -> None:
         """Accumulate one batch.
 
         ``extra=False`` skips the expensive metrics (HD95): use it in the training loop.
         The accumulated Dice/IoU are always updated (a bincount per batch).
+        ``native=True``: predictions and targets are at the native frame size (the padding was
+        removed before upsampling), so no crop is applied.
         """
         predictions = self._class_map(predictions)
         targets = self._class_map(targets)
-        if self.valid_region is not None:
+        if self.valid_region is not None and not native:
             predictions = self.valid_region.crop(predictions)
             targets = self.valid_region.crop(targets)
 

@@ -62,6 +62,31 @@ class RandColorJitterd(RandomizableTransform, MapTransform):
         return d
 
 
+class KeepNativeMaskd(MapTransform):
+    """Copy the ground-truth mask at its native size to ``mask_native`` ([1, H0, W0], int64).
+
+    Placed first in the validation / test transforms when ``evaluation.native_resolution`` is
+    true: the metrics are then computed against the original annotation, whatever the input
+    resolution of the model (src/engine/trainer.py::to_native_resolution).
+    """
+
+    def __init__(self, keys=("mask",), target_key: str = "mask_native"):
+        super().__init__(keys)
+        self.target_key = target_key
+
+    def __call__(self, data):
+        d = dict(data)
+        mask = torch.as_tensor(np.asarray(d[self.keys[0]])).long()
+        if mask.ndim == 2:
+            mask = mask.unsqueeze(0)
+        elif mask.ndim == 3 and mask.shape[-1] == 1:
+            mask = mask.permute(2, 0, 1)
+        if mask.ndim != 3 or mask.shape[0] != 1:
+            raise ValueError(f"Expected a [H, W] mask, got {tuple(mask.shape)}.")
+        d[self.target_key] = mask
+        return d
+
+
 class TransformFactory:
     """Build MONAI transforms from the dataset configuration."""
 
@@ -75,14 +100,21 @@ class TransformFactory:
         return Compose(transforms)
 
     def build_val_transform(self) -> Compose:
-        transforms = self._build_preprocessing()
+        transforms = self._native_mask() + self._build_preprocessing()
         transforms.extend(self._build_pretrained_normalization())
         return Compose(transforms)
 
     def build_test_transform(self) -> Compose:
-        transforms = self._build_preprocessing()
+        transforms = self._native_mask() + self._build_preprocessing()
         transforms.extend(self._build_pretrained_normalization())
         return Compose(transforms)
+
+    def native_resolution(self) -> bool:
+        """evaluation.native_resolution: metrics against the native-size annotation."""
+        return bool((self.config.get("evaluation") or {}).get("native_resolution", False))
+
+    def _native_mask(self) -> list:
+        return [KeepNativeMaskd()] if self.native_resolution() else []
 
     def valid_region(self) -> ValidRegion | None:
         """Region of the padded tensors that holds the real (resized) frame.

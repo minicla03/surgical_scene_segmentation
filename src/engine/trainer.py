@@ -24,6 +24,23 @@ from src.utils.checkpoint import (
 )
 
 
+def to_native_resolution(
+    scores: torch.Tensor, native_size: tuple[int, int], valid_region=None
+) -> torch.Tensor:
+    """Class scores at the model input -> class scores at the native frame size.
+
+    The padding added by the preprocessing is cropped first (it is not part of the frame), then
+    the scores are upsampled bilinearly; the argmax is taken by the metrics afterwards.
+    """
+    if valid_region is not None:
+        scores = valid_region.crop(scores)
+    if tuple(scores.shape[-2:]) == tuple(native_size):
+        return scores
+    return torch.nn.functional.interpolate(
+        scores.float(), size=tuple(int(v) for v in native_size), mode="bilinear", align_corners=False
+    )
+
+
 class Trainer:
 
     def __init__(
@@ -347,7 +364,17 @@ class Trainer:
                         raise RuntimeError("Model returned no loss and no loss function is configured.")
                     loss = self.loss_fn(predictions, masks)
 
-            self.metric_manager.update(predictions.detach(), masks.detach(), extra=extra)
+            if "mask_native" in batch:
+                # evaluation.native_resolution: metrics against the original annotation
+                native_masks = batch["mask_native"].to(self.device, non_blocking=True).long()
+                if native_masks.ndim == 3:
+                    native_masks = native_masks.unsqueeze(1)
+                native_scores = to_native_resolution(
+                    predictions.detach(), native_masks.shape[-2:], self.metric_manager.valid_region
+                )
+                self.metric_manager.update(native_scores, native_masks, extra=extra, native=True)
+            else:
+                self.metric_manager.update(predictions.detach(), masks.detach(), extra=extra)
 
             running_loss += loss.detach().item()
             num_batches += 1
