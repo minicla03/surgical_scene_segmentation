@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from omegaconf import OmegaConf
 
+from src.engine.losses import IGNORE_LABEL
 from src.utils.qualitative import QualitativeSampler
 from src.utils.checkpoint import (
     atomic_torch_save,
@@ -58,6 +59,7 @@ class Trainer:
         logger: Any | None = None,
         dataloader_generator: torch.Generator | None = None,
         train_evaluable_classes: Any | None = None,
+        train_ignored_classes: Any | None = None,
     ) -> None:
 
         self.model = model.to(device)
@@ -72,6 +74,9 @@ class Trainer:
         # None = every class with ground truth. The metric manager holds the validation mask; it
         # is swapped for this one during train_epoch and restored afterwards.
         self.train_evaluable_classes = train_evaluable_classes
+        # data.training_classes=evaluated: classes left out of the TRAINING too (ignored in the
+        # loss, never predicted). Empty = every class is trained (default).
+        self.train_ignored_classes = [int(c) for c in (train_ignored_classes or [])]
         self.cfg = cfg
         self.device = device
         self.logger = logger
@@ -176,18 +181,39 @@ class Trainer:
         self.artifact_base_name = sanitize_artifact_name(artifact_name)
 
     # Forward
+    def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:
+        """Masks for the loss: pixels of the ignored training classes -> IGNORE_LABEL.
+
+        The original masks are left untouched (the metrics use them)."""
+        if not self.train_ignored_classes:
+            return masks
+        ignored = torch.isin(masks, torch.as_tensor(self.train_ignored_classes, device=masks.device))
+        return masks.masked_fill(ignored, IGNORE_LABEL)
+
+    def _mask_excluded(self, scores: torch.Tensor) -> torch.Tensor:
+        """Class scores with the ignored training classes pushed to a very low value, so the
+        softmax is over the trained classes only and they are never predicted."""
+        if not self.train_ignored_classes:
+            return scores
+        # index_fill, not scores[:, list] = value: that assignment crashes on CUDA with torch 2.0.1
+        # (U-Mamba env) under deterministic algorithms. -1e4 is representable in float16.
+        classes = torch.as_tensor(self.train_ignored_classes, device=scores.device)
+        return scores.index_fill(1, classes, -1.0e4)
+
     def _forward(
         self,
         images: torch.Tensor,
         masks: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        
+
         if getattr(self.model, "is_mask2former", False):
-            return self.model(images, masks)
+            targets = self._loss_targets(masks) if masks is not None else None
+            predictions, loss = self.model(images, targets)
+            return self._mask_excluded(predictions), loss
 
         predictions = self.model(images)
 
-        return predictions, None
+        return self._mask_excluded(predictions), None
 
     # Batch preparation
     def _prepare_batch(
@@ -279,7 +305,7 @@ class Trainer:
                             "Model returned no loss and no loss function is configured."
                         )
 
-                    loss = self.loss_fn(predictions, masks)
+                    loss = self.loss_fn(predictions, self._loss_targets(masks))
 
             # Average over the real size of the accumulation group: the last group
             # of the epoch can be smaller than accumulation_steps.
@@ -376,7 +402,7 @@ class Trainer:
                 if loss is None:
                     if self.loss_fn is None:
                         raise RuntimeError("Model returned no loss and no loss function is configured.")
-                    loss = self.loss_fn(predictions, masks)
+                    loss = self.loss_fn(predictions, self._loss_targets(masks))
 
             if "mask_native" in batch:
                 # evaluation.native_resolution: metrics against the original annotation

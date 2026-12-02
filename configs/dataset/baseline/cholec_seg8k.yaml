@@ -20,6 +20,13 @@ data:
   # classes (13-class results: secondary, later).
   excluded_classes: [Blood, Cystic Duct, Hepatic Vein, Liver Ligament]
 
+  # Classes the model is TRAINED on: all = 13 (in-context study, supervisor); evaluated = the 9
+  # of de Jong / Grammatikopoulou (excluded_classes ignored in the loss and never predicted,
+  # src/engine/losses.py). Evaluation is the same in both cases. Run names, W&B tag
+  # (train_classes:13 / train_classes:9) and checkpoint directories differ (start_experiment.py).
+  # Override: data.training_classes=evaluated
+  training_classes: all
+
   # Temporal subsampling of the TRAIN set only: 1 frame every `stride` inside each group.
   # stride=1 -> all frames (default). Override: data.train_subsampling.stride=25
   train_subsampling:

@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from transformers import Mask2FormerConfig, Mask2FormerForUniversalSegmentation, SwinConfig, SwinModel
 
+from src.engine.losses import IGNORE_LABEL
 from src.models.pretrained_normalization import PRETRAINED_SOURCES
 
 # Swin hyper-parameters that must agree between the ImageNet backbone and the Mask2Former
@@ -198,6 +199,10 @@ class Mask2FormerWrapper(torch.nn.Module):
 
             for class_id in unique_classes:
                 class_id = int(class_id)
+                if class_id == IGNORE_LABEL:
+                    # ignored pixels (data.training_classes=evaluated) are in no target mask,
+                    # as MMSegmentation does with its ignore index
+                    continue
 
                 binary_mask = mask == class_id
                 if binary_mask.any():

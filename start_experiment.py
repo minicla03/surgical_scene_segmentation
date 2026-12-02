@@ -43,6 +43,25 @@ def main(cfg: DictConfig):
     run_name = cfg.logging.experiment_name
     run_group = cfg.logging.wandb.get("group")
     run_tags = list(cfg.logging.tags)
+    # Classes the model is TRAINED on (CholecSeg8k): "all" (13) or "evaluated" (the 9 of
+    # Grammatikopoulou / de Jong: data.excluded_classes are ignored in the loss and never predicted).
+    # Part of the run name, W&B tag and checkpoint directory, so 13- and 9-class runs never mix.
+    training_classes = str(cfg.data.get("training_classes", "all"))
+    if training_classes not in ("all", "evaluated"):
+        raise ValueError(f"data.training_classes must be 'all' or 'evaluated', got '{training_classes}'.")
+    if training_classes == "evaluated" and not cfg.data.get("excluded_classes"):
+        raise ValueError("data.training_classes=evaluated needs data.excluded_classes.")
+    if cfg.data.get("excluded_classes"):
+        # only datasets with excluded classes (CholecSeg8k) get the suffix: the others keep their names
+        n_trained = int(cfg.data.num_classes) - (
+            len(cfg.data.excluded_classes) if training_classes == "evaluated" else 0
+        )
+        cfg.output_dir = f"{cfg.output_dir}/train{n_trained}cls"
+        run_name = f"{run_name}_train{n_trained}cls"
+        if run_group:
+            run_group = f"{run_group}_train{n_trained}cls"
+        run_tags.append(f"train_classes:{n_trained}")
+    print(f"Classes : training on '{training_classes}' | tags: {run_tags}", flush=True)
 
     # Subsampled train set: own name, W&B group/tag and checkpoint directory, so the runs never
     # overwrite the full-frame ones (added before the fold/seed suffixes, which build on it).
@@ -289,6 +308,20 @@ def main(cfg: DictConfig):
         optimizer = instantiate(cfg.train.optimizer, params=[p for p in model.parameters() if p.requires_grad])
         scheduler = instantiate(cfg.train.scheduler, optimizer=optimizer)
         loss_fn = instantiate(cfg.train.loss)
+        train_ignored_classes = []
+        if training_classes == "evaluated":
+            train_ignored_classes = [dataset.CLASS_NAMES.index(n) for n in cfg.data.excluded_classes]
+            if not getattr(model, "is_mask2former", False):
+                # same loss, with the ignored classes' pixels removed (src/engine/losses.py)
+                from src.engine.losses import IgnoreLabelDiceFocalLoss
+
+                if not str(cfg.train.loss._target_).endswith("DiceFocalLoss"):
+                    raise ValueError("data.training_classes=evaluated supports only DiceFocalLoss.")
+                loss_kwargs = {k: v for k, v in OmegaConf.to_container(cfg.train.loss, resolve=True).items()
+                               if k != "_target_"}
+                loss_fn = IgnoreLabelDiceFocalLoss(**loss_kwargs)
+            print(f"Training classes: ignoring {list(cfg.data.excluded_classes)} in the loss "
+                  f"(ids {train_ignored_classes}), never predicted", flush=True)
         log_step(8, "Optimization components initialized.")
 
         # ==============================================================
@@ -349,6 +382,7 @@ def main(cfg: DictConfig):
             train_evaluable_classes=(
                 kfold_plan.train_classes(fold_index) if kfold_plan is not None else None
             ),
+            train_ignored_classes=train_ignored_classes,
             cfg=cfg,
             device=device,
             logger=logger,
