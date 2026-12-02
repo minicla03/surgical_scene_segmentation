@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import hydra
 import torch
@@ -10,7 +11,7 @@ from torch.utils.data import DataLoader
 
 from src.datasets.transformation.factory import TransformFactory
 from src.datasets.transformation.transform_dataset import TransformDataset
-from src.engine.evaluation import EvalTarget, check_split, run_final_evaluation
+from src.engine.evaluation import EvalTarget, check_split, run_final_evaluation, save_final_results
 from src.engine.trainer import Trainer
 from src.metrics.metric_manager import MetricManager
 from src.utils.checkpoint import format_lr_str, resolve_resume_context
@@ -442,9 +443,18 @@ def main(cfg: DictConfig):
         # ==============================================================
         # 15. Final results
         # ==============================================================
-        log_step(15, "Logging final results...")
+        # On disk first (next to the checkpoints, one file per LR like the checkpoints), so the
+        # validation and test results survive a failed W&B sync; then the W&B summary.
+        results_path = save_final_results(
+            train_results,
+            Path(cfg.output_dir) / f"final_results_lr{format_lr_str(cfg.train.optimizer.lr)}.json",
+            run_name=run_name,
+        )
+        log_step(13, f"Final results saved to {results_path}")
+        log_step(13, "Logging final results...")
         logger.log_final_results(train_results)
-        log_step(15, "Experiment completed.")
+        logger.log_results_file(results_path)
+        log_step(13, "Experiment completed.")
 
         # ==============================================================
         # Final summary

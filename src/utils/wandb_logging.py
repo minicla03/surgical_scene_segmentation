@@ -78,6 +78,50 @@ def confusion_matrix_image(
     return np.asarray(canvas.buffer_rgba())[..., :3].copy()
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, np.floating, np.integer)) and not isinstance(value, bool)
+
+
+def final_summary(train_results: dict[str, Any]) -> dict[str, Any]:
+    """W&B summary keys of the final evaluation.
+
+    * ``final/<set>/<metric>`` and ``final/<set>_per_class/<metric>/<class>`` for set in
+      ``best`` / ``last`` (validation) and ``test_best`` / ``test_last`` (test): every metric of
+      the final pass, ASSD and the ``*_std`` included. NaN = N/A.
+    * ``final/<set>_epoch``: epoch of the weights the set was evaluated with (the test uses the
+      same best / last weights as the validation).
+    * ``train/best_val_<metric>``, ``train/best_epoch``, ``train/best_score``: kept for the runs
+      logged before (same values as ``final/best/*``).
+    """
+    summary: dict[str, Any] = {}
+    best_val = train_results.get("best_metrics", train_results.get("best_val_metrics", {})) or {}
+    for key, value in best_val.items():
+        if _is_number(value):
+            summary[f"train/best_val_{key}"] = float(value)
+    if "best_epoch" in train_results:
+        summary["train/best_epoch"] = train_results["best_epoch"]
+
+    for tag in ("best", "last", "test_best", "test_last"):
+        metrics = train_results.get(f"{tag}_metrics") or {}
+        for key, value in metrics.items():
+            if _is_number(value):
+                summary[f"final/{tag}/{key}"] = float(value)
+        for key, value in (train_results.get(f"{tag}_per_class") or {}).items():
+            if _is_number(value):
+                summary[per_class_log_key(f"final/{tag}", key)] = float(value)
+        weights = tag.removeprefix("test_")
+        is_test = tag.startswith("test_")
+        epoch = train_results.get(f"{weights}_epoch")
+        if epoch is not None and (metrics or not is_test):
+            summary[f"final/{tag}_epoch"] = int(epoch)
+
+    if "stopped_early" in train_results:
+        summary["final/stopped_early"] = bool(train_results["stopped_early"])
+    if "best_score" in train_results:
+        summary["train/best_score"] = float(train_results["best_score"])
+    return summary
+
+
 def _runtime_info() -> dict[str, Any]:
     info: dict[str, Any] = {"torch": torch.__version__}
     if torch.cuda.is_available():
@@ -367,37 +411,18 @@ class WandbLogger:
     ) -> None:
         if not self.is_active:
             return
-
-        summary: dict[str, Any] = {}
-        best_val = train_results.get("best_metrics", train_results.get("best_val_metrics", {}))
-
-        for key, value in best_val.items():
-            if isinstance(value, (int, float, np.floating, np.integer)):
-                summary[f"train/best_val_{key}"] = float(value)
-
-        if "best_epoch" in train_results:
-            summary["train/best_epoch"] = train_results["best_epoch"]
-
-        # Best-epoch and last-epoch results (last = epoch where training stopped).
-        # Per-class values are NaN for classes that cannot be evaluated.
-        for tag in ("best", "last", "test_best", "test_last"):
-            for key, value in (train_results.get(f"{tag}_metrics") or {}).items():
-                if isinstance(value, (int, float, np.floating, np.integer)):
-                    summary[f"final/{tag}/{key}"] = float(value)
-            for key, value in (train_results.get(f"{tag}_per_class") or {}).items():
-                if isinstance(value, (int, float, np.floating, np.integer)):
-                    summary[per_class_log_key(f"final/{tag}", key)] = float(value)
-            if f"{tag}_epoch" in train_results:
-                summary[f"final/{tag}_epoch"] = int(train_results[f"{tag}_epoch"])
-        if "stopped_early" in train_results:
-            summary["final/stopped_early"] = bool(train_results["stopped_early"])
-
-        if "best_score" in train_results:
-            summary["train/best_score"] = float(train_results["best_score"])
-
         if wandb.run is not None:
-            for key, value in summary.items():
+            for key, value in final_summary(train_results).items():
                 wandb.run.summary[key] = value
+
+    def log_results_file(self, path: str | Path) -> None:
+        """Attach the final-results JSON (validation + test, see save_final_results) to the run."""
+        if not self.is_active or wandb.run is None:
+            return
+        try:
+            wandb.save(str(path), base_path=str(Path(path).parent), policy="now")
+        except Exception as exc:  # the file is on disk anyway
+            print(f"[W&B] Warning: could not upload {path}: {exc!r}", flush=True)
 
     # K-fold
     @staticmethod

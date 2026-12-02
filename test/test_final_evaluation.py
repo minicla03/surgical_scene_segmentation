@@ -277,6 +277,59 @@ class TestValidateAsTestPass:
 
 
 # ---------------------------------------------------------------------------
+# final results on disk (validation AND test, like the train/val history in the checkpoint)
+# ---------------------------------------------------------------------------
+
+def _fake_results():
+    return {
+        "best_epoch": 3, "last_epoch": 5, "best_score": 0.7, "stopped_early": True,
+        "best_evaluated": True,
+        "history": [{"epoch": 1, "train": {"loss": 1.0}, "val": {"loss": 1.2, "dice": 0.5}}],
+        "best_metrics": {"dice": 0.7},
+        "best_metrics_ignored": "not a split",
+        "best_per_class": {"dice_class_liver": 0.8},
+        "last_metrics": {"dice": 0.6, "loss": 0.9},
+        "last_per_class": {"dice_class_liver": 0.7},
+        "test_best_metrics": {"dice": 0.65, "iou_classwise": 0.55, "assd": float("nan")},
+        "test_best_per_class": {"dice_class_liver": 0.75, "dice_class_rare": float("nan")},
+        "test_last_metrics": {"dice": 0.6},
+        "test_last_per_class": {"dice_class_liver": 0.7},
+    }
+
+
+def test_save_final_results_writes_validation_and_test(tmp_path):
+    import json
+
+    from src.engine.evaluation import save_final_results
+
+    path = save_final_results(_fake_results(), tmp_path / "out" / "final_results.json",
+                              run_name="run_fold0")
+    data = json.loads(path.read_text())          # strict JSON: NaN must have become null
+
+    assert data["run_name"] == "run_fold0"
+    assert data["best_epoch"] == 3 and data["last_epoch"] == 5 and data["stopped_early"] is True
+    assert data["final"]["test_best"]["metrics"]["iou_classwise"] == 0.55
+    assert data["final"]["test_best"]["metrics"]["assd"] is None
+    assert data["final"]["test_best"]["per_class"]["dice_class_rare"] is None
+    assert data["final"]["test_last"]["metrics"]["dice"] == 0.6
+    assert data["final"]["val_best"]["metrics"]["dice"] == 0.7
+    assert data["final"]["val_last"]["per_class"]["dice_class_liver"] == 0.7
+    assert data["history"][0]["val"]["dice"] == 0.5
+
+
+def test_save_final_results_without_best_has_no_best_entries(tmp_path):
+    import json
+
+    from src.engine.evaluation import save_final_results
+
+    results = {k: v for k, v in _fake_results().items() if not k.startswith(("test_best", "best_"))}
+    results["best_evaluated"] = False
+    data = json.loads(save_final_results(results, tmp_path / "r.json").read_text())
+    assert "test_best" not in data["final"] and "val_best" not in data["final"]
+    assert data["best_evaluated"] is False
+
+
+# ---------------------------------------------------------------------------
 # train metrics use the train classes, not the validation mask
 # ---------------------------------------------------------------------------
 

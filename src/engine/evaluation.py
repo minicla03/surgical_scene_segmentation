@@ -11,6 +11,8 @@ weights and then with the BEST checkpoint:
 """
 from __future__ import annotations
 
+import json
+import math
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -158,3 +160,73 @@ def run_final_evaluation(
         metric_manager.set_evaluable_classes(original_mask)
 
     return results
+
+
+# ----------------------------------------------------------------------
+# Final results on disk
+# ----------------------------------------------------------------------
+# results key prefix -> name in the file (validation and test, best and last weights)
+_FINAL_SETS = {"": "val", "test_": "test"}
+
+
+def _json_safe(value: Any) -> Any:
+    """NaN / inf -> None (strict JSON), numpy / torch scalars -> Python numbers."""
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            value = value.item()
+        except (ValueError, RuntimeError):
+            return str(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def save_final_results(
+    results: dict[str, Any],
+    path: str | Path,
+    run_name: str | None = None,
+) -> Path:
+    """Write the final validation AND test results, with the epoch history, to a JSON file.
+
+    W&B keeps them in the run summary (``final/...``); this file is the copy on disk, next to the
+    checkpoints, so a run whose W&B sync fails still has its test result. Layout::
+
+        {"run_name", "best_epoch", "last_epoch", "best_score", "stopped_early", "best_evaluated",
+         "final": {"val_best" | "val_last" | "test_best" | "test_last":
+                   {"metrics": {...}, "per_class": {...}}},
+         "history": [per-epoch train / val metrics]}
+
+    NaN (N/A classes or metrics) is written as null. Sets that were not evaluated (e.g. best
+    weights missing) are absent.
+    """
+    final: dict[str, Any] = {}
+    for prefix, set_name in _FINAL_SETS.items():
+        for tag in ("best", "last"):
+            metrics = results.get(f"{prefix}{tag}_metrics")
+            if not metrics:
+                continue
+            final[f"{set_name}_{tag}"] = {
+                "metrics": metrics,
+                "per_class": results.get(f"{prefix}{tag}_per_class") or {},
+            }
+
+    payload = {
+        "run_name": run_name,
+        **{key: results.get(key) for key in
+           ("best_epoch", "last_epoch", "best_score", "stopped_early", "best_evaluated")},
+        "final": final,
+        "history": results.get("history") or [],
+    }
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(_json_safe(payload), indent=2, allow_nan=False))
+    tmp.replace(path)
+    return path
