@@ -39,6 +39,10 @@ logging:
 
   experiment_name: ${name}_${model.name}
   tags: []
+  # Appended to the W&B run name and group and to the checkpoint directory (e.g. "cvA" for the
+  # CholecSeg8k CV of 2026-11-28), so new runs never share a name or checkpoints with older,
+  # invalid ones. null = no suffix.
+  run_tag: null
 
 checkpoint:
   save_last: true

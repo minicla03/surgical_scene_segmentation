@@ -63,6 +63,15 @@ def main(cfg: DictConfig):
         run_tags.append(f"train_classes:{n_trained}")
     print(f"Classes : training on '{training_classes}' | tags: {run_tags}", flush=True)
 
+    run_tag = cfg.logging.get("run_tag")
+    if run_tag:
+        # own checkpoint directory too: never overwrite (or auto-resume from) older runs
+        cfg.output_dir = f"{cfg.output_dir}/{run_tag}"
+        run_name = f"{run_name}_{run_tag}"
+        if run_group:
+            run_group = f"{run_group}_{run_tag}"
+        run_tags.append(f"run:{run_tag}")
+
     # Subsampled train set: own name, W&B group/tag and checkpoint directory, so the runs never
     # overwrite the full-frame ones (added before the fold/seed suffixes, which build on it).
     sub_cfg = cfg.data.get("train_subsampling", None)
