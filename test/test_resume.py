@@ -299,6 +299,32 @@ class TestCheckpointAndResume:
         assert [ep["epoch"] for ep in results["history"]] == [1, 2, 3, 4]
         assert trainer_b.epochs_without_improvement == 3
 
+    def test_resume_after_early_stopping_trains_no_extra_epoch(self, tmp_path: Path):
+        # A run that early-stopped and then hit the walltime during the final evaluation is
+        # resubmitted with resume: it must not train past the epoch where it stopped.
+        ref_a: dict[str, Trainer] = {}
+        trainer_a = _build_components(
+            tmp_path / "stopped", max_epochs=10, early_stopping_enabled=True, patience=2,
+            loss_fn=NonImprovingLoss(ref_a),
+        )
+        ref_a["trainer"] = trainer_a
+        results_a = trainer_a.fit()
+        assert results_a["stopped_early"] and results_a["last_epoch"] == 3
+
+        ref_b: dict[str, Trainer] = {}
+        trainer_b = _build_components(
+            tmp_path / "stopped", max_epochs=10, early_stopping_enabled=True, patience=2,
+            loss_fn=NonImprovingLoss(ref_b),
+        )
+        ref_b["trainer"] = trainer_b
+        trainer_b.load_resume_checkpoint(trainer_a.last_checkpoint_path)
+        results_b = trainer_b.fit()
+
+        assert [ep["epoch"] for ep in results_b["history"]] == [1, 2, 3]
+        assert results_b["stopped_early"] is True
+        assert results_b["last_epoch"] == 3
+        assert results_b["best_epoch"] == results_a["best_epoch"]
+
     def test_periodic_checkpoints_and_already_finished_resume(self, tmp_path: Path):
         trainer = _build_components(tmp_path, max_epochs=4, save_every_n_epochs=2)
         trainer.fit()

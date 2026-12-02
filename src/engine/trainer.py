@@ -681,6 +681,10 @@ class Trainer:
             checkpoint.get("epochs_without_improvement", 0)
         )
         self.history = list(checkpoint.get("history", []))
+        # the resumed weights are the last epoch until a new epoch is trained (it may not be,
+        # if the run had already stopped or reached max_epochs)
+        self.last_epoch = resumed_epoch
+        self.last_metrics = dict(checkpoint.get("metrics") or {})
         self.start_epoch = resumed_epoch + 1
         self.resumed_from = ckpt_path
 
@@ -786,7 +790,23 @@ class Trainer:
         if not has_validation and self.early_stopping_enabled:
             raise ValueError("Without a validation set train.early_stopping.enabled must be false.")
 
-        if self.start_epoch > self.max_epochs:
+        # A resumed run whose early stopping had already triggered (e.g. walltime hit during the
+        # final evaluation) must not train past the epoch where it stopped.
+        already_stopped = (
+            self.start_epoch > 1
+            and has_validation
+            and self.early_stopping_enabled
+            and self.epochs_without_improvement >= self.patience
+        )
+        if already_stopped:
+            self.stopped_early = True
+            print(
+                f"[Resume] Early stopping had already triggered at epoch {self.start_epoch - 1} "
+                f"({self.epochs_without_improvement} epochs without improvement, "
+                f"patience={self.patience}). Skipping training loop.",
+                flush=True,
+            )
+        elif self.start_epoch > self.max_epochs:
             print(
                 f"[Resume] Checkpoint already reached epoch {self.start_epoch - 1} "
                 f"(>= max_epochs={self.max_epochs}). Skipping training loop.",
