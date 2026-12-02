@@ -31,8 +31,13 @@ def per_image_dice(
     target: torch.Tensor,
     num_classes: int,
     exclude_classes: Iterable[int] = (),
+    ignore_classes: Iterable[int] = (),
 ) -> torch.Tensor:
     """Mean Dice per image over the classes present in target or prediction.
+
+    ``exclude_classes`` are not scored. ``ignore_classes`` (``data.excluded_classes``, as in
+    MetricManager) are not scored AND their ground-truth pixels are ignored: a prediction there
+    is not an error of any class.
 
     Args:
         prediction: [B, H, W] integer class map.
@@ -41,7 +46,11 @@ def per_image_dice(
     Returns:
         [B] tensor, NaN for images where no (non-excluded) class is present.
     """
-    excluded = {int(c) for c in exclude_classes}
+    ignored = sorted({int(c) for c in ignore_classes})
+    excluded = {int(c) for c in exclude_classes} | set(ignored)
+    valid = None
+    if ignored:
+        valid = ~torch.isin(target, torch.as_tensor(ignored, device=target.device))
     batch = prediction.shape[0]
     dice_sum = torch.zeros(batch, device=prediction.device)
     valid_count = torch.zeros(batch, device=prediction.device)
@@ -51,6 +60,9 @@ def per_image_dice(
             continue
         pred_c = prediction == class_id
         target_c = target == class_id
+        if valid is not None:
+            pred_c = pred_c & valid
+            target_c = target_c & valid
         inter = (pred_c & target_c).flatten(1).sum(1).float()
         total = pred_c.flatten(1).sum(1).float() + target_c.flatten(1).sum(1).float()
         present = total > 0
@@ -86,12 +98,14 @@ class QualitativeSampler:
         num_random: int = 2,
         exclude_classes: Iterable[int] = (),
         seed: int = 0,
+        ignore_classes: Iterable[int] = (),
     ) -> None:
         self.num_classes = int(num_classes)
         self.num_worst = max(0, int(num_worst))
         self.num_best = max(0, int(num_best))
         self.num_random = max(0, int(num_random))
         self.exclude_classes = tuple(int(c) for c in exclude_classes)
+        self.ignore_classes = tuple(int(c) for c in ignore_classes)
 
         self._rng = random.Random(seed)
         self._seen = 0
@@ -100,7 +114,11 @@ class QualitativeSampler:
         self._random: list[_Candidate] = []
 
     @classmethod
-    def from_config(cls, qualitative_cfg: Any, num_classes: int, seed: int = 0) -> "QualitativeSampler":
+    def from_config(
+        cls, qualitative_cfg: Any, num_classes: int, seed: int = 0,
+        ignore_classes: Iterable[int] = (),
+    ) -> "QualitativeSampler":
+        """``ignore_classes``: the classes excluded from the evaluation (``data.excluded_classes``)."""
         cfg = qualitative_cfg or {}
         return cls(
             num_classes=num_classes,
@@ -109,6 +127,7 @@ class QualitativeSampler:
             num_random=cfg.get("num_random", 2),
             exclude_classes=list(cfg.get("exclude_classes", []) or []),
             seed=seed,
+            ignore_classes=ignore_classes,
         )
 
     @torch.no_grad()
@@ -121,7 +140,9 @@ class QualitativeSampler:
         pred = to_class_map(predictions)
         target = masks.squeeze(1).long() if masks.ndim == 4 else masks.long()
 
-        scores = per_image_dice(pred, target, self.num_classes, self.exclude_classes).cpu()
+        scores = per_image_dice(
+            pred, target, self.num_classes, self.exclude_classes, self.ignore_classes
+        ).cpu()
 
         cache: dict[int, _Candidate] = {}
 

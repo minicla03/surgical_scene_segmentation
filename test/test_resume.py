@@ -88,6 +88,8 @@ def _build_components(
     seed: int = 42,
     logger=None,
     loss_fn=None,
+    monitor: str = "loss",
+    metrics: dict | None = None,
 ):
     set_seed(seed)
     generator = torch.Generator()
@@ -123,7 +125,7 @@ def _build_components(
     wrapped_loss = loss if isinstance(loss, NonImprovingLoss) else SqueezingLoss(loss)
 
     metric_manager = MetricManager(
-        metrics={},
+        metrics=metrics or {},
         num_classes=num_classes,
         class_names={i: f"cls_{i}" for i in range(num_classes)},
     )
@@ -141,7 +143,7 @@ def _build_components(
             "early_stopping": {
                 "enabled": early_stopping_enabled,
                 "patience": patience,
-                "monitor": "loss",
+                "monitor": monitor,
                 "mode": "min",
             },
         },

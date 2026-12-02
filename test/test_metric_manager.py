@@ -130,3 +130,82 @@ def test_pred_pixels_reported_for_every_class_even_when_not_evaluable():
     assert per_class["pred_pixels_class_rare"] == 5                # ...but the assigned pixels are reported
     assert per_class["pred_pixel_percentage_class_rare"] == pytest.approx(100 * 5 / 16)
     assert per_class["pred_pixels_class_bg"] == 11
+
+
+# ---------------------------------------------------------------------------
+# ASSD and per-image standard deviation (de Jong et al.: Dice / ASSD, mean ± SD over images)
+# ---------------------------------------------------------------------------
+
+def manager_with_assd(evaluable=None):
+    from monai.metrics import SurfaceDistanceMetric
+
+    metrics = {
+        "dice": DiceMetric(include_background=True, reduction="mean"),
+        "hd95": HausdorffDistanceMetric(include_background=True, percentile=95, reduction="mean"),
+        "assd": SurfaceDistanceMetric(include_background=True, symmetric=True, reduction="mean"),
+    }
+    return MetricManager(metrics, num_classes=3, class_names=NAMES, evaluable_classes=evaluable)
+
+
+def test_assd_perfect_prediction_is_zero_and_absent_classes_are_nan():
+    target = square(box=(0, 4, 0, 4)).unsqueeze(0)
+    m = manager_with_assd()
+    m.update(target.clone(), target)
+    per_class = m.compute_per_class()
+    assert per_class["assd_class_tool"] == pytest.approx(0.0)
+    assert math.isnan(per_class["assd_class_rare"])
+    assert m.compute()["assd"] == pytest.approx(0.0)
+
+
+def test_assd_missed_class_is_penalised_with_image_diagonal():
+    target = square(box=(0, 4, 0, 4)).unsqueeze(0)
+    m = manager_with_assd()
+    m.update(torch.zeros_like(target), target)
+    assert m.compute_per_class()["assd_class_tool"] == pytest.approx(math.hypot(8, 8))
+
+
+def test_assd_is_positive_and_not_above_hd95_for_a_shifted_prediction():
+    target = square(box=(0, 4, 0, 4)).unsqueeze(0)
+    pred = square(box=(0, 4, 2, 6)).unsqueeze(0)
+    m = manager_with_assd()
+    m.update(pred, target)
+    per_class = m.compute_per_class()
+    assert 0.0 < per_class["assd_class_tool"] <= per_class["hd95_class_tool"]
+
+
+def test_assd_skipped_when_extra_is_false():
+    target = square(box=(0, 4, 0, 4)).unsqueeze(0)
+    m = manager_with_assd()
+    m.update(target.clone(), target, extra=False)
+    out = m.compute()
+    assert "assd" not in out and "assd_std" not in out
+    assert not any(k.startswith("assd") for k in m.compute_per_class())
+
+
+def test_std_over_images_of_the_per_image_macro():
+    target = torch.stack([square(box=(0, 4, 0, 4)), square(box=(0, 4, 0, 4))])
+    pred = torch.stack([square(box=(0, 4, 0, 4)), square()])        # image 2 misses the tool
+    m = manager_with_assd()
+    m.update(pred, target)
+    per_image = m._metric_buffer(m.metrics["dice"]).float().nanmean(dim=1)
+    out = m.compute()
+    assert out["dice_std"] == pytest.approx(per_image.std().item())
+    assert out["dice_std"] > 0
+    assert "assd_std" in out and "hd95_std" in out
+
+
+def test_std_is_zero_for_identical_images_and_nan_for_one_image():
+    target = square(box=(0, 4, 0, 4)).unsqueeze(0)
+    m = manager_with_assd()
+    m.update(target.clone(), target)
+    assert math.isnan(m.compute()["dice_std"])                       # one image: undefined
+    m.reset()
+    m.update(torch.cat([target, target]), torch.cat([target, target]))
+    assert m.compute()["dice_std"] == pytest.approx(0.0)
+
+
+def test_std_keys_are_listed_and_nan_when_empty():
+    m = manager_with_assd()
+    for key in ("dice_std", "assd", "assd_std", "hd95_std"):
+        assert key in m.names
+    assert math.isnan(m.compute()["dice_std"])

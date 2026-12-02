@@ -14,6 +14,12 @@ data:
 
   num_classes: 13
 
+  # Evaluation on the 9 classes of Grammatikopoulou et al. and de Jong et al. (supervisor,
+  # 2026-11-27): these 4 low-prevalence classes are N/A in every metric and their ground-truth
+  # pixels are ignored (src/metrics/metric_manager.py). The models are still trained on 13
+  # classes (13-class results: secondary, later).
+  excluded_classes: [Blood, Cystic Duct, Hepatic Vein, Liver Ligament]
+
   # Temporal subsampling of the TRAIN set only: 1 frame every `stride` inside each group.
   # stride=1 -> all frames (default). Override: data.train_subsampling.stride=25
   train_subsampling:

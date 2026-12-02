@@ -6,8 +6,15 @@ Three families are computed from the same predictions:
   over the images in which the class is present in the ground truth.
 * ``dice_acc`` / ``iou_acc``: **accumulated** over the whole evaluated set through a
   confusion matrix (TP / FP / FN summed over all pixels of all images).
-* ``hd95`` (``HausdorffDistanceMetric``): per image, in pixels, with the conventions below.
-  It is expensive, so it is skipped when ``update(..., extra=False)`` is used.
+* ``dice_classwise`` / ``iou_classwise``: the same per-image values averaged per class first
+  (over the images where the class is present), then over the evaluable classes.
+* ``hd95`` (``HausdorffDistanceMetric``) and ``assd`` (``SurfaceDistanceMetric`` with
+  ``symmetric=True``, the average symmetric surface distance of de Jong et al.): per image, in
+  pixels, with the conventions below. They are expensive, so they are skipped when
+  ``update(..., extra=False)`` is used.
+* ``<metric>_std`` for every per-image metric: standard deviation over the images of the
+  per-image value (mean over the evaluable classes of the image), i.e. the "± SD" of de Jong et
+  al.; sample SD (n-1), NaN with fewer than two images.
 
 Besides the metrics, ``compute_per_class`` also reports ``pred_pixels`` and
 ``pred_pixel_percentage``: how many pixels are assigned to each class, for ALL classes. They are
@@ -19,6 +26,12 @@ every average. Classes flagged as not evaluable (``evaluable_classes``, e.g. a K
 which the class is missing from train or validation) are NaN as well.
 
 Padding added by the preprocessing (``valid_region``) is cropped away before every metric.
+
+``excluded_classes`` (e.g. the four low-prevalence CholecSeg8k classes, to evaluate on the nine
+classes of the literature) are N/A in every metric, whatever the evaluable mask, and their
+ground-truth pixels are ignored like the padding: a prediction on them is neither a true nor a
+false positive of any class (pixels removed from the confusion matrix, zeroed in the one-hot
+maps of the per-image metrics).
 """
 from __future__ import annotations
 
@@ -30,10 +43,17 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from monai.metrics import HausdorffDistanceMetric
+from monai.metrics import HausdorffDistanceMetric, SurfaceDistanceMetric
 from monai.networks.utils import one_hot
 
 ACCUMULATED_METRICS = ("dice_acc", "iou_acc")
+# Class-wise mean of a per-image metric: per class over the images where it is present, then
+# over the evaluable classes (the mIoU of Grammatikopoulou et al.). The plain key (``iou``) is
+# the image-first mean (classes of each image, then images), like MONAI ``reduction="mean"``.
+CLASSWISE_SUFFIX = "_classwise"
+# Standard deviation over the images of the per-image macro (de Jong et al.: mean ± SD).
+STD_SUFFIX = "_std"
+DISTANCE_METRICS = (HausdorffDistanceMetric, SurfaceDistanceMetric)
 
 
 @dataclass(frozen=True)
@@ -69,6 +89,7 @@ class MetricManager:
         class_names: dict[int, str] | None = None,
         evaluable_classes: Sequence[bool] | None = None,
         valid_region: ValidRegion | None = None,
+        excluded_classes: Sequence[int] | None = None,
     ) -> None:
         """
         ``evaluable_classes`` (length ``num_classes``) marks the classes that can be
@@ -82,14 +103,20 @@ class MetricManager:
         self.metrics = metrics
         self.num_classes = num_classes
         self.valid_region = valid_region
+        excluded = sorted({int(c) for c in (excluded_classes or [])})
+        if any(not 0 <= c < num_classes for c in excluded):
+            raise ValueError(f"excluded_classes {excluded} out of range for {num_classes} classes.")
+        self.excluded_classes = excluded
+        self._excluded_ids = torch.as_tensor(excluded, dtype=torch.long)
+        self._requested_mask: list[bool] | None = None
         self._eval_mask: torch.Tensor | None = None
         self.set_evaluable_classes(evaluable_classes)
         self.dataset_name = dataset_name
         self.class_names = class_names or {i: f"class_{i}" for i in range(num_classes)}
 
-        # metrics that are expensive and need special handling (HD95)
+        # metrics that are expensive and need special handling (HD95, ASSD)
         self._distance_names = {
-            name for name, metric in metrics.items() if isinstance(metric, HausdorffDistanceMetric)
+            name for name, metric in metrics.items() if isinstance(metric, DISTANCE_METRICS)
         }
 
         self._num_updates = 0
@@ -104,26 +131,49 @@ class MetricManager:
     def names(self) -> list[str]:
         names = list(self.metrics)
         names.extend(ACCUMULATED_METRICS)
+        names.extend(f"{n}{CLASSWISE_SUFFIX}" for n in self.metrics if n not in self._distance_names)
+        names.extend(f"{n}{STD_SUFFIX}" for n in self.metrics)
         return names
 
     @property
+    def per_epoch_names(self) -> list[str]:
+        """Names produced by EVERY ``compute`` (the distance metrics and their ``_std`` only when
+        ``update(..., extra=True)`` ran): the only valid early-stopping / scheduler monitors."""
+        distance = set(self._distance_names) | {f"{n}{STD_SUFFIX}" for n in self._distance_names}
+        return [n for n in self.names if n not in distance]
+
+    @property
     def evaluable_classes(self) -> list[bool] | None:
+        """The mask set by the caller (without the excluded classes), so it can be restored."""
+        return None if self._requested_mask is None else list(self._requested_mask)
+
+    def effective_evaluable_classes(self) -> list[bool] | None:
+        """The mask actually applied: caller's mask AND not excluded (None = no mask)."""
         return None if self._eval_mask is None else self._eval_mask.tolist()
 
     def set_evaluable_classes(self, evaluable_classes: Sequence[bool] | None) -> None:
         """Replace the evaluable-class mask (None = every class with ground truth is evaluated).
 
         Used to evaluate sets with different evaluable classes (e.g. validation fold and test)
-        with the same manager. Takes effect on the next ``compute``.
+        with the same manager. Takes effect on the next ``compute``. The excluded classes stay
+        excluded whatever the mask.
         """
         if evaluable_classes is None:
+            self._requested_mask = None
+            mask = torch.ones(self.num_classes, dtype=torch.bool)
+        else:
+            mask = torch.as_tensor([bool(v) for v in evaluable_classes], dtype=torch.bool)
+            if mask.numel() != self.num_classes:
+                raise ValueError(
+                    f"evaluable_classes has {mask.numel()} entries, expected {self.num_classes}."
+                )
+            self._requested_mask = mask.tolist()
+        if self.excluded_classes:
+            mask = mask.clone()
+            mask[self.excluded_classes] = False
+        elif evaluable_classes is None:
             self._eval_mask = None
             return
-        mask = torch.as_tensor([bool(v) for v in evaluable_classes], dtype=torch.bool)
-        if mask.numel() != self.num_classes:
-            raise ValueError(
-                f"evaluable_classes has {mask.numel()} entries, expected {self.num_classes}."
-            )
         self._eval_mask = mask
 
     @property
@@ -155,10 +205,18 @@ class MetricManager:
             predictions = self.valid_region.crop(predictions)
             targets = self.valid_region.crop(targets)
 
-        self._update_confusion(predictions, targets)
+        ignored = None
+        if self.excluded_classes:
+            ignored = torch.isin(targets, self._excluded_ids.to(targets.device))   # [B,1,H,W]
+
+        self._update_confusion(predictions, targets if ignored is None else targets.masked_fill(ignored, -1))
 
         predictions_one_hot = one_hot(predictions, num_classes=self.num_classes)
         targets_one_hot = one_hot(targets, num_classes=self.num_classes)
+        if ignored is not None:
+            keep = (~ignored).to(predictions_one_hot.dtype)
+            predictions_one_hot = predictions_one_hot * keep
+            targets_one_hot = targets_one_hot * keep
 
         distance_updated = False
         for name, metric in self.metrics.items():
@@ -251,10 +309,10 @@ class MetricManager:
         return {"pred_pixels": predicted, "pred_pixel_percentage": percentage}
 
     # ------------------------------------------------------------------
-    # Distance metrics (HD95)
+    # Distance metrics (HD95, ASSD)
     # ------------------------------------------------------------------
     def _distance_buffer(self, metric: Any) -> torch.Tensor | None:
-        """Per-image / per-class HD95 with the project convention.
+        """Per-image / per-class HD95 or ASSD with the project convention.
 
         * class absent from the image ground truth -> NaN (N/A, left out of the average);
         * class present but not predicted (MONAI returns inf) -> image diagonal, the largest
@@ -292,11 +350,14 @@ class MetricManager:
                 buffer = self._distance_buffer(metric)
                 if buffer is not None:
                     results[name] = self._masked_macro(buffer)
+                    results[f"{name}{STD_SUFFIX}"] = self._masked_std(buffer)
                 continue
 
             buffer = self._metric_buffer(metric)
             if buffer is None:
                 results[name] = float("nan")
+                results[f"{name}{CLASSWISE_SUFFIX}"] = float("nan")
+                results[f"{name}{STD_SUFFIX}"] = float("nan")
                 continue
             if buffer.shape[1] != self.num_classes:
                 raise RuntimeError(
@@ -304,6 +365,8 @@ class MetricManager:
                     f"{self.num_classes} (include_background=False is not supported)."
                 )
             results[name] = self._masked_macro(buffer)
+            results[f"{name}{CLASSWISE_SUFFIX}"] = self._classwise_macro(buffer)
+            results[f"{name}{STD_SUFFIX}"] = self._masked_std(buffer)
 
         for name, values in self.accumulated_per_class().items():
             results[name] = float(values.nanmean().item()) if not values.isnan().all() else float("nan")
@@ -341,6 +404,15 @@ class MetricManager:
 
         return results
 
+    def _classwise_macro(self, buffer: torch.Tensor) -> float:
+        """Mean over the images per class (NaN = class absent), then over the evaluable classes."""
+        per_class = buffer.float().nanmean(dim=0)
+        if self._eval_mask is not None:
+            per_class = per_class[self._eval_mask.to(per_class.device)]
+        if per_class.numel() == 0 or per_class.isnan().all():
+            return float("nan")
+        return per_class.nanmean().item()
+
     def _masked_macro(self, buffer: torch.Tensor) -> float:
         """Macro average over the evaluable classes only.
 
@@ -353,6 +425,22 @@ class MetricManager:
         if values.numel() == 0:
             return float("nan")
         return values.nanmean(dim=1).nanmean().item()
+
+    def _masked_std(self, buffer: torch.Tensor) -> float:
+        """Sample SD over the images of the per-image macro (same classes as ``_masked_macro``).
+
+        Images with no evaluable class (all NaN) are left out; NaN with fewer than two images.
+        """
+        values = buffer.float()
+        if self._eval_mask is not None:
+            values = values[:, self._eval_mask.to(values.device)]
+        if values.numel() == 0:
+            return float("nan")
+        per_image = values.nanmean(dim=1)
+        per_image = per_image[~per_image.isnan()]
+        if per_image.numel() < 2:
+            return float("nan")
+        return per_image.std().item()
 
     def _metric_buffer(self, metric: Any) -> torch.Tensor | None:
         try:
@@ -367,6 +455,9 @@ class MetricManager:
 
     def _empty_metrics(self) -> dict[str, float]:
         results = {name: float("nan") for name in self.metrics if name not in self._distance_names}
+        plain = list(results)
+        results.update({f"{n}{CLASSWISE_SUFFIX}": float("nan") for n in plain})
+        results.update({f"{n}{STD_SUFFIX}": float("nan") for n in plain})
         results.update({name: float("nan") for name in ACCUMULATED_METRICS})
         return results
 

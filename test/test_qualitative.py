@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 import torch
 
 from src.utils.qualitative import QualitativeSampler, per_image_dice, to_class_map
@@ -88,3 +89,25 @@ def test_small_dataset_has_no_duplicate_samples():
 
 def test_empty_sampler_returns_none():
     assert QualitativeSampler(num_classes=3).result() is None
+
+
+# ---------------------------------------------------------------------------
+# data.excluded_classes: ignored like in MetricManager (not scored, their GT pixels ignored)
+# ---------------------------------------------------------------------------
+
+def test_ignored_class_pixels_are_not_errors_and_class_is_not_scored():
+    target = torch.zeros(1, 4, 4, dtype=torch.long)
+    target[:, :2, :] = 1
+    target[:, 3, :] = 2                    # class 2 is excluded from the evaluation
+    pred = target.clone()
+    pred[:, 3, :] = 1                      # the model calls the excluded region "class 1"
+    plain = per_image_dice(pred, target, num_classes=3)
+    ignored = per_image_dice(pred, target, num_classes=3, ignore_classes=[2])
+    assert plain.item() < 1.0
+    assert ignored.item() == pytest.approx(1.0)
+
+
+def test_sampler_from_config_receives_the_excluded_classes():
+    sampler = QualitativeSampler.from_config({"exclude_classes": [0]}, num_classes=3, ignore_classes=[2])
+    assert sampler.exclude_classes == (0,)
+    assert sampler.ignore_classes == (2,)

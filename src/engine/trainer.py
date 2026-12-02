@@ -88,7 +88,10 @@ class Trainer:
             raise ValueError("early_stopping.min_delta must be >= 0")
 
         self.metric_names = list(self.metric_manager.names)
-        available_metrics = set(self.metric_names) | {"loss", "fps"}
+        # only metrics produced at every validation epoch: HD95 / ASSD are computed every
+        # hd95_freq epochs, so monitoring them would fail (KeyError) on the other epochs
+        per_epoch = getattr(self.metric_manager, "per_epoch_names", self.metric_names)
+        available_metrics = set(per_epoch) | {"loss"}
 
         if self.monitor not in available_metrics:
             raise ValueError(
@@ -322,7 +325,9 @@ class Trainer:
         sampler = None
         if self.qualitative_enabled:
             sampler = QualitativeSampler.from_config(
-                self.qualitative_cfg, self.num_classes, seed=self.seed
+                self.qualitative_cfg, self.num_classes, seed=self.seed,
+                # same classes left out of the evaluation as the metrics (data.excluded_classes)
+                ignore_classes=getattr(self.metric_manager, "excluded_classes", ()),
             )
 
         progress = tqdm(

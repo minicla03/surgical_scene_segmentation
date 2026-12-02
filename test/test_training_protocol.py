@@ -216,3 +216,33 @@ class TestColorJitterSeeding:
         assert all(0.0 <= float(o.min()) and float(o.max()) <= 1.0 for o in outputs)
         off = RandColorJitterd(keys=["image"], brightness=0.5, prob=0.0)
         assert torch.equal(off({"image": image})["image"], image)
+
+
+# ---------------------------------------------------------------------------
+# monitor must be a metric produced at EVERY validation epoch
+# ---------------------------------------------------------------------------
+
+def _distance_metrics():
+    from monai.metrics import DiceMetric, HausdorffDistanceMetric, SurfaceDistanceMetric
+
+    return {
+        "dice": DiceMetric(include_background=True, reduction="mean"),
+        "hd95": HausdorffDistanceMetric(include_background=True, percentile=95, reduction="mean"),
+        "assd": SurfaceDistanceMetric(include_background=True, symmetric=True, reduction="mean"),
+    }
+
+
+@pytest.mark.parametrize("monitor", ["fps", "hd95", "assd", "hd95_std", "assd_std"])
+def test_monitor_not_produced_every_epoch_fails_at_init(tmp_path, monitor):
+    from test.test_resume import _build_components
+
+    with pytest.raises(ValueError, match="not available"):
+        _build_components(tmp_path, monitor=monitor, metrics=_distance_metrics())
+
+
+@pytest.mark.parametrize("monitor", ["loss", "dice", "dice_std", "dice_classwise", "dice_acc"])
+def test_per_epoch_monitor_is_accepted(tmp_path, monitor):
+    from test.test_resume import _build_components
+
+    trainer = _build_components(tmp_path, monitor=monitor, metrics=_distance_metrics())
+    assert trainer.monitor == monitor

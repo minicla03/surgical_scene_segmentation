@@ -303,6 +303,14 @@ def main(cfg: DictConfig):
             raise ValueError(f"CLASS_NAMES attribute is missing in dataset {cfg.data.name}")
 
         num_classes = dataset.num_classes
+        # classes left out of the evaluation (N/A, ground-truth pixels ignored), by name
+        excluded_names = list(cfg.data.get("excluded_classes") or [])
+        unknown = [n for n in excluded_names if n not in dataset.CLASS_NAMES]
+        if unknown:
+            raise ValueError(f"data.excluded_classes: unknown classes {unknown}. Known: {dataset.CLASS_NAMES}")
+        excluded_classes = [dataset.CLASS_NAMES.index(n) for n in excluded_names]
+        if excluded_classes:
+            print(f"Excluded from the evaluation: {excluded_names}", flush=True)
         metric_manager = MetricManager(
             metrics=metrics,
             num_classes=num_classes,
@@ -313,6 +321,7 @@ def main(cfg: DictConfig):
             ),
             # padding added by the preprocessing never enters the metrics
             valid_region=transform_factory.valid_region(),
+            excluded_classes=excluded_classes,
         )
         log_step(10, "Metrics initialized.")
 

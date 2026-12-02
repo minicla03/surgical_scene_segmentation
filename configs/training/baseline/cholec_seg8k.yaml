@@ -8,3 +8,16 @@ logging:
   tags:
     - cholecseg8k
     - baseline
+
+evaluation:
+  metrics:
+    # Average symmetric surface distance (de Jong et al.), added to the default metrics only for
+    # CholecSeg8k. Same conventions as HD95 (src/metrics/metric_manager.py): N/A when the class
+    # is absent from the image, image diagonal when it is present but never predicted; computed
+    # on the same epochs as HD95 (evaluation.hd95_freq) and always in the final evaluation.
+    assd:
+      _target_: monai.metrics.SurfaceDistanceMetric
+      include_background: true
+      symmetric: true
+      distance_metric: euclidean
+      reduction: mean
