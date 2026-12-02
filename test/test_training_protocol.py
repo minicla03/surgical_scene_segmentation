@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from src.datasets.transformation.factory import TransformFactory
@@ -156,7 +157,9 @@ class TestNormalization:
 @pytest.mark.parametrize("dataset", DATASETS)
 class TestBaselineConfigs:
     def _training(self, dataset):
-        return OmegaConf.load(CONFIG_DIR / "training" / "baseline" / f"{dataset}.yaml").train
+        # composed with Hydra: the recipe is inherited from training/baseline/default.yaml
+        with initialize_config_dir(version_base=None, config_dir=str(CONFIG_DIR)):
+            return compose("config", overrides=[f"training=baseline/{dataset}"]).train
 
     def test_effective_batch_12_with_accumulation(self, dataset):
         train = self._training(dataset)

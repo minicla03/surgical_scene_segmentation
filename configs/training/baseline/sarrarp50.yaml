@@ -1,71 +1,10 @@
 # @package _global_
+defaults:
+  - /training/baseline/default
+  - _self_
 
 train:
-  batch_size: 4
-  accumulation_steps: 3
-  max_epochs: 50
-  eval_freq: 1
   num_workers: 8
-  pin_memory: true
-  persistent_workers: true
-  multiprocessing_context: "spawn"
-  precision: "16-mixed"
-  initialization: scratch
-
-  early_stopping:
-    enabled: true
-    patience: 10
-    monitor: dice_acc   # accumulated Dice: counts the false positives (see docs/metrics_convention.md)
-    mode: max
-    min_delta: 1.0e-3   # gains below this do not reset the patience
-
-  optimizer:
-    _target_: torch.optim.AdamW
-    lr: 1.0e-4
-    weight_decay: 1.0e-5
-
-  scheduler:
-    _target_: torch.optim.lr_scheduler.CosineAnnealingLR
-    T_max: ${train.max_epochs}
-
-  scaler:
-    _target_: torch.cuda.amp.GradScaler
-
-  loss:
-    _target_: monai.losses.DiceFocalLoss
-    include_background: true
-    to_onehot_y: true
-    softmax: true
-    gamma: 2.0
-    batch: false   # Dice per image, then mean: independent of the micro-batch, so accumulation == larger batch
-    lambda_dice: 0.5
-    lambda_focal: 0.5
-    reduction: mean
-
-evaluation:
-  # HD95 during the training: every N epochs + every epoch that may be the last one
-  # (src/engine/trainer.py::_hd95_due). 0 = never. The final evaluation always computes it.
-  hd95_freq: 10
-
-  metrics:
-    dice:
-      _target_: monai.metrics.DiceMetric
-      include_background: true
-      reduction: mean
-
-    iou:
-      _target_: monai.metrics.MeanIoU
-      include_background: true
-      reduction: mean
-
-    hd95:
-      _target_: monai.metrics.HausdorffDistanceMetric
-      include_background: true
-      percentile: 95
-      reduction: mean
-
-  foreground_only: false
-  save_predictions: false
 
 logging:
   experiment_name: sarrarp50_baseline
