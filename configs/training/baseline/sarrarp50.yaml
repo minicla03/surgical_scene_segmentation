@@ -5,9 +5,3 @@ defaults:
 
 train:
   num_workers: 8
-
-logging:
-  experiment_name: sarrarp50_baseline
-  tags:
-    - sarrarp50
-    - baseline
