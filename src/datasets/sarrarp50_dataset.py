@@ -462,9 +462,9 @@ class SARRARP50Dataset(BaseSegmentationDataset):
             raise RuntimeError(f"No test samples found in {self.root}/test.")
 
         self.log_split(
-            train_groups=self._get_groups(train_indices),
-            val_groups=self._get_groups(val_indices),
-            test_groups=self._get_groups(test_indices),
+            train_groups=self.groups_of(train_indices, "surgery"),
+            val_groups=self.groups_of(val_indices, "surgery"),
+            test_groups=self.groups_of(test_indices, "surgery"),
             group_key="surgery",
         )
         self._print_holdout(plan)
@@ -488,7 +488,3 @@ class SARRARP50Dataset(BaseSegmentationDataset):
                 f"{row['validation_rel_dev_pct']:8.1f}%{row['groups_validation']:10d}"
             )
         print("=" * 60)
-
-    def _get_groups(self, indices: List[int]) -> List[str]:
-        """Return unique surgery IDs for a set of samples."""
-        return sorted({self.samples[index]["surgery"] for index in indices})
