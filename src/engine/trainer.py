@@ -21,8 +21,8 @@ from src.utils.checkpoint import (
     load_checkpoint_file,
     resolve_checkpoint_dir,
     restore_rng_state,
-    sanitize_artifact_name,
 )
+from src.engine.run_identity import artifact_base_name
 
 
 def to_native_resolution(
@@ -177,14 +177,7 @@ class Trainer:
         # weights-only copies (small, for inference); overwritten at the end of every training
         self.best_weights_path = self.best_checkpoint_path.with_name(f"weights_{self.best_checkpoint_path.name}")
         self.last_weights_path = self.last_checkpoint_path.with_name(f"weights_{self.last_checkpoint_path.name}")
-        artifact_name = f"{self.cfg.data.name}_{self.cfg.model.name}_lr_{self.initial_lr_str}"
-        split_cfg = (cfg.get("data") or {}).get("split") or {}
-        if split_cfg.get("strategy") == "kfold":
-            artifact_name += f"_fold{int(split_cfg.get('fold_index', 0))}"
-        experiment_cfg = cfg.get("experiment") or {}
-        if experiment_cfg.get("seed_runs"):
-            artifact_name += f"_seed{int(experiment_cfg.get('seed', 0))}"
-        self.artifact_base_name = sanitize_artifact_name(artifact_name)
+        self.artifact_base_name = artifact_base_name(self.cfg, self.initial_lr)
 
     # Forward
     def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:

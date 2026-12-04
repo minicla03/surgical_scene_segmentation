@@ -7,15 +7,21 @@ import hydra
 import torch
 from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
-from torch.utils.data import DataLoader
 
 from src.datasets.transformation.factory import TransformFactory
 from src.datasets.transformation.transform_dataset import TransformDataset
-from src.engine.evaluation import EvalTarget, check_split, run_final_evaluation, save_final_results
+from src.engine.builders import (
+    build_loader,
+    build_loss,
+    build_metric_manager,
+    create_splits,
+    excluded_class_ids,
+)
+from src.engine.evaluation import EvalTarget, run_final_evaluation, save_final_results
+from src.engine.run_identity import resolve_run_identity
 from src.engine.trainer import Trainer
-from src.metrics.metric_manager import MetricManager
 from src.utils.checkpoint import format_lr_str, resolve_resume_context
-from src.utils.repro import seed_worker, set_seed
+from src.utils.repro import set_seed
 from src.utils.wandb_logging import WandbLogger
 
 
@@ -36,89 +42,11 @@ def main(cfg: DictConfig):
     print(f"Device  : {cfg.device}", flush=True)
     print("=" * 60, flush=True)
 
-    # K-fold: every fold is a separate process/run. Give each fold its own checkpoint
-    # directory, W&B name and tag, and a common W&B group, so runs never collide.
-    split_cfg = cfg.data.split
-    kfold_enabled = split_cfg.strategy == "kfold"
-    fold_index = int(split_cfg.get("fold_index", 0)) if kfold_enabled else None
-    run_name = cfg.logging.experiment_name
-    run_group = cfg.logging.wandb.get("group")
-    run_tags = list(cfg.logging.tags)
-    # Classes the model is TRAINED on (CholecSeg8k): "all" (13) or "evaluated" (the 9 of
-    # Grammatikopoulou / de Jong: data.excluded_classes are ignored in the loss and never predicted).
-    # Part of the run name, W&B tag and checkpoint directory, so 13- and 9-class runs never mix.
-    training_classes = str(cfg.data.get("training_classes", "all"))
-    if training_classes not in ("all", "evaluated"):
-        raise ValueError(f"data.training_classes must be 'all' or 'evaluated', got '{training_classes}'.")
-    if training_classes == "evaluated" and not cfg.data.get("excluded_classes"):
-        raise ValueError("data.training_classes=evaluated needs data.excluded_classes.")
-    if cfg.data.get("excluded_classes"):
-        # only datasets with excluded classes (CholecSeg8k) get the suffix: the others keep their names
-        n_trained = int(cfg.data.num_classes) - (
-            len(cfg.data.excluded_classes) if training_classes == "evaluated" else 0
-        )
-        cfg.output_dir = f"{cfg.output_dir}/train{n_trained}cls"
-        run_name = f"{run_name}_train{n_trained}cls"
-        if run_group:
-            run_group = f"{run_group}_train{n_trained}cls"
-        run_tags.append(f"train_classes:{n_trained}")
-    print(f"Classes : training on '{training_classes}' | tags: {run_tags}", flush=True)
-
-    run_tag = cfg.logging.get("run_tag")
-    if run_tag:
-        # own checkpoint directory too: never overwrite (or auto-resume from) older runs
-        cfg.output_dir = f"{cfg.output_dir}/{run_tag}"
-        run_name = f"{run_name}_{run_tag}"
-        if run_group:
-            run_group = f"{run_group}_{run_tag}"
-        run_tags.append(f"run:{run_tag}")
-
-    # Subsampled train set: own name, W&B group/tag and checkpoint directory, so the runs never
-    # overwrite the full-frame ones (added before the fold/seed suffixes, which build on it).
-    sub_cfg = cfg.data.get("train_subsampling", None)
-    sub_stride = int(sub_cfg.get("stride", 1)) if sub_cfg is not None else 1
-    if sub_stride > 1:
-        cfg.output_dir = f"{cfg.output_dir}/stride{sub_stride}"
-        run_name = f"{run_name}_stride{sub_stride}"
-        if run_group:
-            run_group = f"{run_group}_stride{sub_stride}"
-        run_tags += ["subsampled", f"stride:{sub_stride}"]
-
-    if kfold_enabled:
-        n_folds = int(split_cfg.get("n_folds", 4))
-        if not 0 <= fold_index < n_folds:
-            raise ValueError(f"data.split.fold_index must be in [0, {n_folds - 1}], got {fold_index}.")
-        cfg.output_dir = f"{cfg.output_dir}/fold{fold_index}"
-        # the learning rate is part of the name: LR sweeps must not share a group
-        lr_tag = f"lr{format_lr_str(cfg.train.optimizer.lr)}"
-        run_group = run_group or f"{run_name}_{lr_tag}_cv"
-        run_name = f"{run_name}_{lr_tag}_fold{fold_index}"
-        run_tags += ["kfold", f"fold:{fold_index}"]
-        print(f"K-fold  : fold {fold_index}/{n_folds - 1} | run: {run_name} | group: {run_group}", flush=True)
-
-    # Fixed split from the literature (e.g. CholecSeg8k, Grammatikopoulou et al. test videos):
-    # own checkpoint directory, W&B name and tag, so it never mixes with the K-fold runs.
-    if split_cfg.strategy == "fixed":
-        fixed_name = str((split_cfg.get("fixed") or {}).get("name", "fixed"))
-        cfg.output_dir = f"{cfg.output_dir}/{fixed_name}"
-        lr_tag = f"lr{format_lr_str(cfg.train.optimizer.lr)}"
-        run_name = f"{run_name}_{lr_tag}_{fixed_name}"
-        run_tags += ["fixed_split", f"split:{fixed_name}"]
-        print(f"Split   : fixed '{fixed_name}' | run: {run_name}", flush=True)
-
-    # Seed runs: the official split is fixed and the variance is estimated with several training
-    # seeds. Same idea as the folds: own checkpoint directory, W&B name/tag, common group.
-    seed_runs = bool(cfg.experiment.get("seed_runs", False))
-    if seed_runs:
-        if kfold_enabled:
-            raise ValueError("experiment.seed_runs cannot be combined with data.split.strategy=kfold.")
-        seed = int(cfg.experiment.seed)
-        cfg.output_dir = f"{cfg.output_dir}/seed{seed}"
-        lr_tag = f"lr{format_lr_str(cfg.train.optimizer.lr)}"
-        run_group = run_group or f"{run_name}_{lr_tag}_seeds"
-        run_name = f"{run_name}_{lr_tag}_seed{seed}"
-        run_tags += ["seeds", f"seed:{seed}"]
-        print(f"Seeds   : seed {seed} | run: {run_name} | group: {run_group}", flush=True)
+    # Checkpoint directory, W&B name / group / tags: one per experiment (src/engine/run_identity.py)
+    identity = resolve_run_identity(cfg, log=lambda message: print(message, flush=True))
+    cfg.output_dir = identity.output_dir
+    run_name, run_group, run_tags = identity.name, identity.group, identity.tags
+    fold_index = identity.fold_index
 
     try:
         # ==============================================================
@@ -181,69 +109,10 @@ def main(cfg: DictConfig):
         # Dataset split
         # --------------------------------------------------------------
         log_step(3, "Creating train/validation/test split...")
-        split_kwargs = {
-            "strategy": split_cfg.strategy,
-            "group_by": split_cfg.group_by,
-        }
-
-        if split_cfg.strategy == "percentage":
-            split_kwargs.update({
-                "train_ratio": split_cfg.train_ratio,
-                "val_ratio": split_cfg.val_ratio,
-                "test_ratio": split_cfg.test_ratio,
-                "seed": split_cfg.get("seed", cfg.experiment.seed),
-                "stratified": split_cfg.get("stratified", False),
-            })
-
-        elif split_cfg.strategy == "fixed":
-            split_kwargs["fixed"] = OmegaConf.to_container(split_cfg.fixed, resolve=True)
-
-        elif split_cfg.strategy == "kfold":
-            split_kwargs.update({
-                "n_folds": split_cfg.get("n_folds", 4),
-                "fold_index": fold_index,
-                "test_ratio": split_cfg.get("test_ratio", 0.0),
-                # fixed split seed (NOT the training seed): all folds must share the same partition
-                "seed": split_cfg.get("seed", 42),
-                "balance": split_cfg.get("balance", True),
-                "n_restarts": split_cfg.get("n_restarts", 30),
-                "balance_min_pixel_pct": split_cfg.get("balance_min_pixel_pct", 1.0),
-                # optional (src/datasets/kfold.py): only passed when set, so datasets whose
-                # create_split does not know them keep working
-                **{
-                    key: OmegaConf.to_container(split_cfg[key], resolve=True)
-                    for key in ("pin_exempt_classes", "inner_validation")
-                    if split_cfg.get(key) is not None
-                },
-            })
-
-        elif split_cfg.strategy == "official" and split_cfg.get("validation") is not None:
-            # official train / test without a validation (SAR-RARP50): carved out of train
-            split_kwargs["validation"] = OmegaConf.to_container(split_cfg.validation, resolve=True)
-
-        train_dataset, val_dataset, test_dataset = dataset.create_split(**split_kwargs)
-        # Fail before any GPU time is spent: every experiment needs a held-out test set, and the
-        # three sets must not share frames or groups (videos / surgeries).
-        # a fixed split may declare `validation: null` (published protocol without validation)
-        fixed_cfg = (split_cfg.get("fixed") or {}) if split_cfg.strategy == "fixed" else {}
-        no_validation = "validation" in fixed_cfg and fixed_cfg["validation"] is None
-        check_split(dataset, train_dataset, val_dataset, test_dataset, group_by=split_cfg.group_by,
-                    allow_no_validation=no_validation)
+        train_dataset, val_dataset, test_dataset = create_splits(cfg, dataset, fold_index)
         log_step(3, "Dataset split completed.")
 
-        # Optional temporal subsampling of the TRAIN set only (val/test untouched).
-        sub_cfg = cfg.data.get("train_subsampling", None)
-        if sub_cfg is not None and int(sub_cfg.get("stride", 1)) > 1:
-            from src.datasets.subsampling import subsample_train
-            train_dataset = subsample_train(
-                dataset,
-                train_dataset,
-                stride=int(sub_cfg.stride),
-                group_key=sub_cfg.get("group_key", "clip"),
-                offset=int(sub_cfg.get("offset", 0)),
-            )
-
-        kfold_plan = getattr(dataset, "kfold_plan", None) if kfold_enabled else None
+        kfold_plan = getattr(dataset, "kfold_plan", None) if identity.kfold else None
         if kfold_plan is not None:
             logger.log_kfold_plan(kfold_plan, fold_index, group=run_group)
 
@@ -274,46 +143,19 @@ def main(cfg: DictConfig):
         # 6. DataLoaders
         # ==============================================================
         log_step(6, "Creating DataLoaders...")
-        train_loader, val_loader, test_loader = None, None, None
-
-        num_workers = int(cfg.train.get("num_workers", 0))
-        pin_memory = bool(cfg.train.get("pin_memory", True))
-        persistent_workers = bool(cfg.train.get("persistent_workers", num_workers > 0)) if num_workers > 0 else False
-        multiprocessing_context = cfg.train.get("multiprocessing_context", "spawn") if num_workers > 0 else None
-
-        dataloader_kwargs = {
-            "batch_size": cfg.train.batch_size,
-            "num_workers": num_workers,
-            "pin_memory": pin_memory,
-            "worker_init_fn": seed_worker,
-            "generator": generator,
-        }
-        if num_workers > 0:
-            dataloader_kwargs["persistent_workers"] = persistent_workers
-            dataloader_kwargs["multiprocessing_context"] = multiprocessing_context
-
-        if train_dataset is not None:
-            train_loader = DataLoader(
-                train_dataset,
-                shuffle=True,
-                **dataloader_kwargs,
-            )
-            print(f"           Train batches: {len(train_loader)}", flush=True)
-
-        if val_dataset is not None:
-            val_loader = DataLoader(
-                val_dataset,
-                shuffle=False,
-                **dataloader_kwargs,
-            )
+        train_loader = build_loader(train_dataset, cfg, shuffle=True, generator=generator)
+        val_loader = (
+            build_loader(val_dataset, cfg, shuffle=False, generator=generator)
+            if val_dataset is not None else None
+        )
+        test_loader = (
+            build_loader(test_dataset, cfg, shuffle=False, generator=generator)
+            if test_dataset is not None else None
+        )
+        print(f"           Train batches: {len(train_loader)}", flush=True)
+        if val_loader is not None:
             print(f"           Val batches  : {len(val_loader)}", flush=True)
-
-        if test_dataset is not None:
-            test_loader = DataLoader(
-                test_dataset,
-                shuffle=False,
-                **dataloader_kwargs,
-            )
+        if test_loader is not None:
             print(f"           Test batches : {len(test_loader)}", flush=True)
         else:
             print("           Test loader  : disabled", flush=True)
@@ -334,19 +176,8 @@ def main(cfg: DictConfig):
         log_step(8, "Building optimizer, scheduler, loss...")
         optimizer = instantiate(cfg.train.optimizer, params=[p for p in model.parameters() if p.requires_grad])
         scheduler = instantiate(cfg.train.scheduler, optimizer=optimizer)
-        loss_fn = instantiate(cfg.train.loss)
-        train_ignored_classes = []
-        if training_classes == "evaluated":
-            train_ignored_classes = [dataset.CLASS_NAMES.index(n) for n in cfg.data.excluded_classes]
-            if not getattr(model, "is_mask2former", False):
-                # same loss, with the ignored classes' pixels removed (src/engine/losses.py)
-                from src.engine.losses import IgnoreLabelDiceFocalLoss
-
-                if not str(cfg.train.loss._target_).endswith("DiceFocalLoss"):
-                    raise ValueError("data.training_classes=evaluated supports only DiceFocalLoss.")
-                loss_kwargs = {k: v for k, v in OmegaConf.to_container(cfg.train.loss, resolve=True).items()
-                               if k != "_target_"}
-                loss_fn = IgnoreLabelDiceFocalLoss(**loss_kwargs)
+        loss_fn, train_ignored_classes = build_loss(cfg, dataset, model, identity.training_classes)
+        if train_ignored_classes:
             print(f"Training classes: ignoring {list(cfg.data.excluded_classes)} in the loss "
                   f"(ids {train_ignored_classes}), never predicted", flush=True)
         log_step(8, "Optimization components initialized.")
@@ -362,32 +193,14 @@ def main(cfg: DictConfig):
         # 10. Metrics
         # ==============================================================
         log_step(10, "Initializing metrics...")
-        metrics = {name: instantiate(metric_cfg) for name, metric_cfg in cfg.evaluation.metrics.items()}
-
-        if hasattr(dataset, "CLASS_NAMES"):
-            class_names = {i: name for i, name in enumerate(dataset.CLASS_NAMES)}
-        else:
-            raise ValueError(f"CLASS_NAMES attribute is missing in dataset {cfg.data.name}")
-
-        num_classes = dataset.num_classes
-        # classes left out of the evaluation (N/A, ground-truth pixels ignored), by name
-        excluded_names = list(cfg.data.get("excluded_classes") or [])
-        unknown = [n for n in excluded_names if n not in dataset.CLASS_NAMES]
-        if unknown:
-            raise ValueError(f"data.excluded_classes: unknown classes {unknown}. Known: {dataset.CLASS_NAMES}")
-        excluded_classes = [dataset.CLASS_NAMES.index(n) for n in excluded_names]
+        excluded_classes = excluded_class_ids(cfg, dataset)
         if excluded_classes:
-            print(f"Excluded from the evaluation: {excluded_names}", flush=True)
-        metric_manager = MetricManager(
-            metrics=metrics,
-            num_classes=num_classes,
-            dataset_name=cfg.data.name,
-            class_names=class_names,
+            print(f"Excluded from the evaluation: {list(cfg.data.excluded_classes)}", flush=True)
+        metric_manager = build_metric_manager(
+            cfg, dataset, transform_factory,
             evaluable_classes=(
                 kfold_plan.evaluable_classes(fold_index) if kfold_plan is not None else None
             ),
-            # padding added by the preprocessing never enters the metrics
-            valid_region=transform_factory.valid_region(),
             excluded_classes=excluded_classes,
         )
         log_step(10, "Metrics initialized.")
@@ -459,7 +272,7 @@ def main(cfg: DictConfig):
         )
 
         # ==============================================================
-        # 15. Final results
+        # 14. Final results
         # ==============================================================
         # On disk first (next to the checkpoints, one file per LR like the checkpoints), so the
         # validation and test results survive a failed W&B sync; then the W&B summary.
