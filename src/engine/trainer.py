@@ -10,8 +10,12 @@ from tqdm import tqdm
 
 from omegaconf import OmegaConf
 
-from src.engine.losses import IGNORE_LABEL
-from src.utils.qualitative import QualitativeSampler
+from src.engine.evaluator import (  # noqa: F401  (to_native_resolution: re-exported)
+    BatchHook,
+    Evaluator,
+    prepare_batch,
+    to_native_resolution,
+)
 from src.utils.checkpoint import (
     atomic_torch_save,
     build_checkpoint_paths,
@@ -23,23 +27,6 @@ from src.utils.checkpoint import (
     restore_rng_state,
 )
 from src.engine.run_identity import artifact_base_name
-
-
-def to_native_resolution(
-    scores: torch.Tensor, native_size: tuple[int, int], valid_region=None
-) -> torch.Tensor:
-    """Class scores at the model input -> class scores at the native frame size.
-
-    The padding added by the preprocessing is cropped first (it is not part of the frame), then
-    the scores are upsampled bilinearly; the argmax is taken by the metrics afterwards.
-    """
-    if valid_region is not None:
-        scores = valid_region.crop(scores)
-    if tuple(scores.shape[-2:]) == tuple(native_size):
-        return scores
-    return torch.nn.functional.interpolate(
-        scores.float(), size=tuple(int(v) for v in native_size), mode="bilinear", align_corners=False
-    )
 
 
 class Trainer:
@@ -179,74 +166,41 @@ class Trainer:
         self.last_weights_path = self.last_checkpoint_path.with_name(f"weights_{self.last_checkpoint_path.name}")
         self.artifact_base_name = artifact_base_name(self.cfg, self.initial_lr)
 
-    # Forward
-    def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:
-        """Masks for the loss: pixels of the ignored training classes -> IGNORE_LABEL.
+    # Forward (src/engine/evaluator.py)
+    def _evaluator(self) -> Evaluator:
+        """Evaluator over the trainer's current model, loss and classes (built on each call:
+        model, loss_fn and the ignored classes may be replaced after construction)."""
+        return Evaluator(
+            model=self.model,
+            device=self.device,
+            metric_manager=self.metric_manager,
+            precision=str(self.cfg.train.get("precision", "32")),
+            loss_fn=self.loss_fn,
+            ignored_classes=self.train_ignored_classes,
+            qualitative_cfg=self.qualitative_cfg if self.qualitative_enabled else None,
+            seed=self.seed,
+            num_classes=self.num_classes,
+        )
 
-        The original masks are left untouched (the metrics use them)."""
-        if not self.train_ignored_classes:
-            return masks
-        ignored = torch.isin(masks, torch.as_tensor(self.train_ignored_classes, device=masks.device))
-        return masks.masked_fill(ignored, IGNORE_LABEL)
+    def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:
+        return self._evaluator().loss_targets(masks)
 
     def _mask_excluded(self, scores: torch.Tensor) -> torch.Tensor:
-        """Class scores with the ignored training classes pushed to a very low value, so the
-        softmax is over the trained classes only and they are never predicted."""
-        if not self.train_ignored_classes:
-            return scores
-        # index_fill, not scores[:, list] = value: that assignment crashes on CUDA with torch 2.0.1
-        # (U-Mamba env) under deterministic algorithms. -1e4 is representable in float16.
-        classes = torch.as_tensor(self.train_ignored_classes, device=scores.device)
-        return scores.index_fill(1, classes, -1.0e4)
+        return self._evaluator().mask_excluded(scores)
 
     def _forward(
         self,
         images: torch.Tensor,
         masks: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        return self._evaluator().forward(images, masks)
 
-        if getattr(self.model, "is_mask2former", False):
-            targets = self._loss_targets(masks) if masks is not None else None
-            predictions, loss = self.model(images, targets)
-            return self._mask_excluded(predictions), loss
-
-        predictions = self.model(images)
-
-        return self._mask_excluded(predictions), None
-
-    # Batch preparation
-    def _prepare_batch(
-        self,
-        batch: dict[str, Any],
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-    
-        images = batch["image"].to(self.device, non_blocking=True)
-        masks = batch["mask"].to(self.device, non_blocking=True)
-
-        # Semantic segmentation masks:
-        # [B, H, W] -> [B, 1, H, W]
-        if masks.ndim == 3:
-            masks = masks.unsqueeze(1)
-
-        if masks.ndim != 4:
-            raise ValueError(
-                f"Invalid mask shape: {tuple(masks.shape)}. "
-                "Expected [B, 1, H, W] for multiclass semantic segmentation."
-            )
-
-        if masks.shape[1] != 1:
-            raise ValueError(
-                f"Invalid mask channel dimension: {tuple(masks.shape)}. "
-                "Expected [B, 1, H, W], not one-hot [B, C, H, W]."
-            )
-
-        return images, masks
+    def _prepare_batch(self, batch: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+        return prepare_batch(batch, self.device)
 
     # AMP
     def _autocast(self):
-        precision = str(self.cfg.train.get("precision", "32"))
-        enabled = precision == "16-mixed" and self.device.type == "cuda"
-        return torch.amp.autocast(device_type="cuda", enabled=enabled)
+        return self._evaluator().autocast()
 
     def _optimizer_step(self) -> None:
         if self.scaler is not None:
@@ -291,20 +245,12 @@ class Trainer:
             leave=False,
         )
 
+        evaluator = self._evaluator()
         for step, batch in enumerate(progress):
-            
-            images, masks = self._prepare_batch(batch)
+            images, masks = evaluator.prepare_batch(batch)
 
-            with self._autocast():
-                predictions, loss = self._forward(images, masks)
-
-                if loss is None:
-                    if self.loss_fn is None:
-                        raise RuntimeError(
-                            "Model returned no loss and no loss function is configured."
-                        )
-
-                    loss = self.loss_fn(predictions, self._loss_targets(masks))
+            with evaluator.autocast():
+                predictions, loss = evaluator.forward_with_loss(images, masks)
 
             # Average over the real size of the accumulation group: the last group
             # of the epoch can be smaller than accumulation_steps.
@@ -368,84 +314,24 @@ class Trainer:
         return epoch + self.eval_freq > self.max_epochs
 
     # Validation
-    @torch.no_grad()
     def validate(
         self,
         epoch: int,
         extra: bool | None = None,
         loader: torch.utils.data.DataLoader | None = None,
         desc: str | None = None,
+        batch_hook: BatchHook | None = None,
     ) -> tuple[float, dict[str, float], dict[str, float], dict[str, torch.Tensor] | None]:
-        """Evaluation pass on ``loader`` (default: the validation loader).
+        """Evaluation pass on ``loader`` (default: the validation loader), see Evaluator.evaluate.
 
         ``extra`` enables the expensive metrics (HD95); by default they run on the epochs
         chosen by ``_hd95_due``. ``desc`` is the progress-bar label."""
         loader = self.val_loader if loader is None else loader
-
         if extra is None:
             extra = self._hd95_due(epoch)
-
-        self.model.eval()
-        self.metric_manager.reset()
-
-        running_loss = 0.0
-        num_batches = 0
-
-        sampler = None
-        if self.qualitative_enabled:
-            sampler = QualitativeSampler.from_config(
-                self.qualitative_cfg, self.num_classes, seed=self.seed,
-                # same classes left out of the evaluation as the metrics (data.excluded_classes)
-                ignore_classes=getattr(self.metric_manager, "excluded_classes", ()),
-            )
-
-        progress = tqdm(
-            loader,
-            desc=desc or f"Epoch {epoch} [Val]",
-            leave=False,
+        return self._evaluator().evaluate(
+            loader, extra=extra, desc=desc or f"Epoch {epoch} [Val]", batch_hook=batch_hook
         )
-
-        for batch in progress:
-            images, masks = self._prepare_batch(batch)
-
-            with self._autocast():
-                predictions, loss = self._forward(images, masks)
-
-                if loss is None:
-                    if self.loss_fn is None:
-                        raise RuntimeError("Model returned no loss and no loss function is configured.")
-                    loss = self.loss_fn(predictions, self._loss_targets(masks))
-
-            if "mask_native" in batch:
-                # evaluation.native_resolution: metrics against the original annotation
-                native_masks = batch["mask_native"].to(self.device, non_blocking=True).long()
-                if native_masks.ndim == 3:
-                    native_masks = native_masks.unsqueeze(1)
-                native_scores = to_native_resolution(
-                    predictions.detach(), native_masks.shape[-2:], self.metric_manager.valid_region
-                )
-                self.metric_manager.update(native_scores, native_masks, extra=extra, native=True)
-            else:
-                self.metric_manager.update(predictions.detach(), masks.detach(), extra=extra)
-
-            running_loss += loss.detach().item()
-            num_batches += 1
-
-            if sampler is not None:
-                sampler.update(images, masks, predictions.detach())
-
-            progress.set_postfix(loss=f"{loss.item():.4f}")
-
-        metrics = self.metric_manager.compute()
-        loss_value = running_loss / max(num_batches, 1)
-        per_class = self.metric_manager.compute_per_class()
-
-        qualitative_batch = sampler.result() if sampler is not None else None
-        if qualitative_batch is not None:
-            # same matrix the accumulated Dice/IoU are computed from
-            qualitative_batch["confusion_matrix"] = self.metric_manager.confusion_matrix().numpy()
-
-        return loss_value, metrics, per_class, qualitative_batch
 
     # Checkpoint
     def _save_checkpoint(
