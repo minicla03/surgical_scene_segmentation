@@ -83,7 +83,13 @@ class TestEnvironment:
         x = torch.randn(batch_size, seq_len, dim, device=device)
 
         with torch.no_grad():
-            out = model(x)
+            try:
+                out = model(x)
+            except RuntimeError as e:
+                # mamba_ssm kernels compiled for other GPU architectures (e.g. the login node)
+                if "no kernel image is available" in str(e):
+                    pytest.skip(f"mamba_ssm kernels not built for {torch.cuda.get_device_name(0)}")
+                raise
 
         assert out.shape == x.shape
         assert torch.isfinite(out).all()

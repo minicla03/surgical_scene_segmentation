@@ -49,12 +49,12 @@ class TestMask2FormerWrapper:
         m2f_model.train()
         m2f_model.zero_grad(set_to_none=True)
 
-        outputs = m2f_model(pixel_values=images, labels=masks)
+        _, loss = m2f_model(images, masks.unsqueeze(1))
 
-        assert outputs.loss is not None, "Training loss is None"
-        assert torch.isfinite(outputs.loss), f"Loss is not finite: {outputs.loss}"
+        assert loss is not None, "Training loss is None"
+        assert torch.isfinite(loss), f"Loss is not finite: {loss}"
 
-        outputs.loss.backward()
+        loss.backward()
 
         grads = [
             p.grad for p in m2f_model.parameters() if p.requires_grad and p.grad is not None
@@ -69,7 +69,9 @@ class TestMask2FormerWrapper:
 
         m2f_model.eval()
         with torch.no_grad():
-            preds = m2f_model(pixel_values=images)
+            preds, loss = m2f_model(images)
+
+        assert loss is None, "No loss expected without masks"
 
         assert isinstance(preds, torch.Tensor), f"Expected Tensor output, got {type(preds)}"
         expected_shape = (batch_size, num_classes, height, width)
@@ -84,9 +86,8 @@ class TestMask2FormerWrapper:
         m2f_model.zero_grad(set_to_none=True)
 
         with torch.amp.autocast(device_type="cuda", enabled=True):
-            outputs = m2f_model(pixel_values=images, labels=masks)
+            _, loss = m2f_model(images, masks.unsqueeze(1))
 
-        loss = outputs.loss
         assert loss is not None and torch.isfinite(loss), f"Invalid AMP loss: {loss}"
 
         loss.backward()

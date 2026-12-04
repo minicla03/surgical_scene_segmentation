@@ -7,7 +7,10 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 
-from src.models.umamba_adapter import UMambaWrapper
+# nnunetv2 (U-Mamba) lives only in the umamba environment: skip the module elsewhere
+pytest.importorskip("nnunetv2", reason="nnunetv2 is installed only in the umamba environment")
+
+from src.models.umamba_adapter import UMambaWrapper  # noqa: E402
 
 
 @pytest.fixture
