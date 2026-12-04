@@ -29,6 +29,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from src.utils.padding import symmetric_padding
+
 
 # =========================================================
 # STATISTICS
@@ -60,11 +62,8 @@ def summarize_latencies(times_ms: Sequence[float]) -> dict[str, float]:
 # PIPELINE
 # =========================================================
 
-def _symmetric_pad(size: int, divisor: int) -> tuple[int, int]:
-    """(before, after) padding of MONAI SpatialPad (method='symmetric') up to a multiple of divisor."""
-    target = ((size + divisor - 1) // divisor) * divisor
-    total = target - size
-    return total // 2, total - total // 2
+# (before, after) padding of MONAI SpatialPad (method='symmetric'): same as the preprocessing
+_symmetric_pad = symmetric_padding
 
 
 class InferencePipeline:
