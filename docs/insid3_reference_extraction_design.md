@@ -1,6 +1,7 @@
 # INSID3 reference-frame extraction: design
 
-Status: **draft for approval** (2026-12-04). No code written yet.
+Status: **approved 2026-12-06** (draft of 2026-12-04, revised after the scientific review in section 8). No code
+written yet. Scope for now: DINOv3 only; other encoders come later. Implementation details still to settle: 8.6.
 Scope: only the *data preparation* step (choosing and saving reference frames). Running INSID3 and its evaluation are
 a separate design, see "Out of scope".
 
@@ -69,7 +70,9 @@ Decision (user, 2026-12-04): approach 1, with the one-frame-per-video rule below
 ## 5. Design
 
 ### 5.1 Draws and nesting
-- N list configurable, default `[1, 2, 4, 8, 16]` (the user asked to consider exponential growth; 1..5 is the
+- **Two reference protocols** (decision 2026-12-06, see 8.1): *per-class* (below, as in the paper) and *frame-budget*
+  (section 8.1). Both draw from the same pool and use the same seeds.
+- N list configurable, default `[1, 2, 4, 8, 16]` (confirmed 2026-12-06, R = 5) (the user asked to consider exponential growth; 1..5 is the
   alternative). R draws configurable, default 5, seeds `base_seed + r`.
 - For each (split, class, draw) the script produces **one ordered sequence of length max(N)**; the N-shot set is its
   first N elements. This guarantees nesting and makes adding or removing N values free.
@@ -128,3 +131,109 @@ dataset code.
 - The default `min_area` value after looking at the area distributions.
 - How to define "far apart in time" for the repeat rounds (frame index gap).
 - Whether to also register the manifests in the existing config system.
+
+## 8. Scientific review and decisions (2026-12-06)
+
+Review done after the replication of the paper's medical results (`docs/reports/insid3_replication.md`). Facts
+checked in the official code (`tesi/INSID3/models/insid3.py`), in [metrics_convention.md](metrics_convention.md) and in
+the dataset tables (`docs/reports/dataset_validation/`).
+
+### 8.1 Unit of N: both protocols (decided)
+Per-class N, as in the paper, means up to N x C annotated frames (C = 8 or 9 classes), so it cannot be compared with a
+model trained on N frames. Decision: run **both**.
+- **Per-class** (main, comparable with the paper): sections 5.1-5.3 unchanged.
+- **Frame-budget**: N annotated frames drawn from the pool; each frame gives the masks of every evaluable class it
+  contains (subject to `min_area`). A class with no reference among the N frames is N/A for that N and draw, and
+  the count of such classes is reported. Same nesting, seeds and one-frame-per-video rule as the per-class protocol.
+  **Eligibility (decided 2026-12-06): every frame of the pool is eligible**, drawn at random like a real annotator
+  would pick it. No minimum number of classes per frame. Class coverage is a result to report for every N (number of
+  classes with at least one reference, references per class), not something to force. `min_area` still applies per
+  class: a class whose area in the frame is below it gets no reference from that frame.
+
+### 8.2 Multi-class composition: score + argmax (decided)
+INSID3 returns a binary mask only. Decision: expose the per-cluster score the code already computes
+(`combined = cross_sim * intra_sim * area_weight`, compared with `merge_thresh` in `_seed_and_aggregate`). Each pixel
+takes the class with the highest score among those above `merge_thresh`, and background otherwise. Background is
+never queried as a concept. **INSID3 itself is not modified:** the official repository is untouched, and the
+per-class binary masks are exactly those of the official method (they are what the paper's protocol evaluates). The
+score is read through a wrapper in this repository, and the composition is our own post-processing step on top of
+INSID3. It is described as such, not as a variant of the method. (Wording corrected on 2026-12-06: an earlier
+version of this paragraph said "this changes the method", which overstated it.) **CRF (decided 2026-12-06): as in the paper.** Each per-class binary mask goes through the official pipeline
+unchanged (bilinear upsampling, then CRF), exactly as the paper and our replication do. The composition reads only
+those final masks: a pixel claimed by one class takes it; where several CRF-refined masks overlap, it takes the
+class with the highest cluster score; pixels claimed by no class are background.
+
+### 8.3 Control: linear probe on frozen DINOv3 (decided, recipe approved 2026-12-06)
+A per-patch linear classifier on the same frozen DINOv3 features, trained on **exactly the same reference frames**
+for each (protocol, N, draw). It tells whether INSID3's algorithm adds anything over its features. The supervised
+models of the benchmark, trained on thousands of frames, are reported as an upper bound, not as competitors on equal
+terms.
+
+Recipe. Purpose: tell whether INSID3's algorithm adds anything over the DINOv3 features it uses. The probe is the
+simplest use of the same features and the same references: a control, not a competitor. Principle: give the probe **exactly the information INSID3 gets**, and nothing else.
+- **Features**: the same ones INSID3 uses. DINOv3 ViT-L/16, last layer (`get_intermediate_layers(n=1)`), input
+  1024x1024, bf16, L2-normalised, 64x64 patches, 1024 channels, taken from the same cache. No positional debiasing:
+  that is part of INSID3's algorithm, not of the features.
+- **Head**: one linear layer (a 1x1 convolution) per patch. Logits are upsampled bilinearly to the 1024x1024 mask, as
+  in the standard DINOv2/DINOv3 linear evaluation.
+- **Supervision, matched to the protocol**:
+  - per-class protocol: one **binary** probe per class, trained on that class's N references. The labels are class c
+    against everything else, the only information INSID3 gets about c. Composition as in 8.2: argmax of the class
+    probabilities where several exceed 0.5, background where none does.
+  - frame-budget protocol: one **multi-class** probe (classes plus background) on the N fully annotated frames.
+  - excluded classes and padding are ignored in the loss, as in the metrics.
+- **Training**: pixel cross-entropy, no class weights, **L-BFGS to convergence** with a **fixed L2 penalty**. The
+  problem is convex, so there is no epoch or iteration count to choose. It is deterministic given the references.
+  Full batch (at most 16 cached feature maps). No validation, early stopping or augmentation, because INSID3 uses
+  none.
+- **L2 strength**: one standard value, fixed before any run and the same for every N, protocol and dataset. It is not
+  tuned. A sensitivity check on the validation split only (a few values, N = 1 and 16, one draw) shows that the
+  conclusions do not depend on it; it is reported. Convergence tolerance and the iteration cap are declared, and
+  runs that hit the cap are flagged.
+- **Output**: per-patch argmax, upsampled to the benchmark's metric resolution like INSID3's masks. No CRF on the
+  probe in the main comparison. INSID3 is reported with and without CRF, so that the CRF contribution is visible
+  separately.
+- **Cost**: features come from the cache. Fitting a linear layer on at most 16 maps takes seconds per (protocol, N,
+  draw, class).
+
+### 8.4 Grid: N = 1, 2, 4, 8, 16, R = 5 (decided)
+At N = 16 one-frame-per-video cannot hold for several classes. DSAD train has small intestine in 3 videos, and liver
+and spleen in 5 each; a CholecSeg8k fold's train pool has 14-15 videos. Repeats are flagged (`video_repeat`), and
+the analysis reports the high-N points with that caveat.
+
+### 8.5 Pre-registered analysis (decided 2026-12-06)
+Fixed as code (a tested analysis script committed before the runs), not as prose:
+- **Headline metric, benchmark protocol**: class-wise Dice (`dice_classwise`), with `dice_acc` alongside because it
+  counts false positives on frames without the class (see 8.6).
+- **Headline metric, paper protocol**: binary IoU per class on the frames that contain the class, averaged over
+  classes (mIoU).
+- **Main comparison**: INSID3 against the linear probe at the same (protocol, N), paired over the same draws. The
+  difference is reported with a 95% confidence interval from a bootstrap over test videos.
+- **Secondary**: the curve over N for each method, the per-class protocol against the frame-budget protocol, INSID3
+  with and without CRF, the benchmark's supervised models as upper bound. All reported as descriptive results.
+- The analysis refuses to run until every (dataset, split, protocol, N, draw) cell is present.
+
+### 8.6 Points to respect in the implementation (from the review, not yet ruled on)
+- **Absent classes.** `_locate_candidates` almost always returns candidates. When no target patch has positive
+  similarity it falls back to the top 10%, so frames without the class still get a mask. Per-image Dice and IoU of
+  the benchmark ignore false positives on images without the class (`ignore_empty`), while accumulated Dice and IoU
+  count them. Report both families, plus the rate of correct empty masks on frames without the class.
+- **Frozen hyperparameters.** `tau` 0.6, `merge_thresh` 0.2, `svd_comps` 500, image size 1024 and CRF on, as in the
+  paper. Any tuning only on the validation split, declared.
+- **Resolution.** INSID3 resizes to 1024x1024 (distorting 16:9 frames): kept as in the paper, declared. Masks are
+  brought to the benchmark's metric resolution: native for CholecSeg8k, preprocessing resolution for DSAD and
+  SAR-RARP50.
+- **References with an empty downsampled mask** are silently dropped by `predict_mask`. If all are empty,
+  `torch.stack([])` crashes. `min_area` must rule this out, and a test must check it.
+- **Statistics.** The video is the independent unit: confidence intervals use a bootstrap over test videos. Variance
+  over draws (R) is reported apart from variance over folds or seeds. Comparisons across N are paired, using the same
+  draws and nested sets. The headline metric and the comparisons are fixed as code before the runs.
+- **Cost.** About 79k binary inferences per (N, draw): CholecSeg8k 5,920 test frames x 8 classes, SAR-RARP50
+  3,252 x 9, DSAD 365 x 6. That is about 2M for the per-class grid. The official code re-extracts the ViT-L features
+  of every reference at each query, which would cost hundreds of GPU-hours. The plan is to compute the per-image
+  features and the target clustering once and cache them, because they do not depend on the references. A
+  numerical-equivalence test against the official `predict_mask` is required: the cached path must give the same
+  masks, or it is not used. Features are extracted image by image, so caching is valid in principle. bf16 kernels
+  can still differ by batch size, so the test tolerance must be fixed (proposed: at least 99.9% identical pixels per
+  mask, and no difference in mIoU at the first decimal) and reported. The cache reorders computation; it does not change the algorithm.
+- **Limitation to declare.** It is not known whether DINOv3's pretraining data (LVD-1689M) contains surgical images.
