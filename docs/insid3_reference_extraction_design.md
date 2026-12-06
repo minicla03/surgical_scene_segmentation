@@ -237,3 +237,26 @@ Fixed as code (a tested analysis script committed before the runs), not as prose
   can still differ by batch size, so the test tolerance must be fixed (proposed: at least 99.9% identical pixels per
   mask, and no difference in mIoU at the first decimal) and reported. The cache reorders computation; it does not change the algorithm.
 - **Limitation to declare.** It is not known whether DINOv3's pretraining data (LVD-1689M) contains surgical images.
+
+### 8.7 Logging to W&B (requested 2026-12-06)
+Same conventions as the rest of the repository: project `surgical_scene_segmentation`, the existing `WandbLogger`
+(`src/utils/wandb_logging.py`), metrics computed by `MetricManager` with the benchmark's keys, so INSID3 and probe
+runs sit next to the supervised runs and use the same metric names.
+- **One run per cell**: (dataset, split or fold, protocol, method, N, draw). Method is `insid3` (masks with and
+  without CRF from the same run, logged under separate keys) or `linear_probe`. About 600 runs in total; config
+  fields (`dataset`, `fold`, `protocol`, `method`, `n_refs`, `draw`, `seed`, manifest version) make every
+  grouping filterable. `job_type` = `insid3` / `linear_probe`; `group` = `insid3-<dataset>-<protocol>`.
+- **Metrics**: test metrics of the benchmark protocol (`test/dice_classwise`, `test/dice_acc`, per-class keys, ...),
+  the paper protocol (binary mIoU on frames containing the class), class coverage (frame-budget protocol), the rate
+  of correct empty masks on frames without the class, and runtime.
+- **Raw results**: per-image, per-class values (TP/FP/FN, Dice, IoU) saved to disk under `/work` and uploaded as a
+  W&B artifact. They are what the bootstrap over videos needs, so the analysis never recomputes from W&B summaries.
+- **Manifests**: every reference manifest is uploaded as a versioned artifact, and each run records the manifest
+  version it used.
+- **Qualitatives**: a **fixed set of test frames**, the same for every run, chosen deterministically per test video
+  and independent of any model. Comparisons across N, draws and methods therefore show the same frames. For each
+  frame, the image with ground truth and prediction overlaid (`wandb.Image` masks). For each run, the reference frames
+  of that draw with their masks, so you can see which references produced the result. The benchmark's
+  worst-Dice selection is not used: it depends on the model, so it would differ between runs.
+- **Analysis**: the pre-registered analysis (8.5) runs as its own W&B run (`job_type` = `insid3_analysis`) and logs
+  the N curves, the paired INSID3-vs-probe differences with their confidence intervals, and the coverage tables.
