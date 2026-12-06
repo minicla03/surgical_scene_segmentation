@@ -83,7 +83,9 @@ Decision (user, 2026-12-04): approach 1, with the one-frame-per-video rule below
   these are the frames the trained models actually trained on; to be confirmed against how the benchmark builds train).
 - A frame is eligible for class c if the class mask covers at least `min_area` of the frame (default: about 0.1% of
   the frame, roughly 4 patches of the 64x64 token grid INSID3 uses at 1024 px; my call, to be checked on the class
-  area distributions, because INSID3 silently drops a reference whose downsampled mask is empty).
+  area distributions). *Correction 2026-12-07: this line used to say that INSID3 silently drops a reference whose
+  downsampled mask is empty. It does not: `downsample_mask` falls back to nearest sampling and then to the single
+  patch at the mask's centroid. See 8.6.*
 - **One frame per video**: inside a sequence, videos are visited in a shuffled round-robin, one eligible frame each,
   until every video holding the class has been used once; then a second round starts, picking frames far apart in
   time from the ones already chosen. Such repeats are flagged in the manifest (`video_repeat`).
@@ -214,8 +216,12 @@ Fixed as code (a tested analysis script committed before the runs), not as prose
 - The analysis refuses to run until every (dataset, split, protocol, N, draw) cell is present.
 
 ### 8.6 Points to respect in the implementation (from the review, not yet ruled on)
-- **Absent classes.** `_locate_candidates` almost always returns candidates. When no target patch has positive
-  similarity it falls back to the top 10%, so frames without the class still get a mask. Per-image Dice and IoU of
+- **Absent classes** (corrected 2026-12-07). An earlier version said that `_locate_candidates` almost always
+  returns candidates, so frames without the class still get a mask. That overstated the code. The *forward* step
+  falls back to the top 10% of similarities when none is positive, but the candidates are the *intersection* with
+  the *backward* step: target patches whose nearest neighbour lies inside the reference masks, by majority vote. That
+  intersection can be empty, and then INSID3 returns an empty mask (`predict_mask`). How often this happens on our
+  frames is unknown until it is measured (the paper reports 85% correct empty masks on COCO). Per-image Dice and IoU of
   the benchmark ignore false positives on images without the class (`ignore_empty`), while accumulated Dice and IoU
   count them. Report both families, plus the rate of correct empty masks on frames without the class.
 - **Frozen hyperparameters.** `tau` 0.6, `merge_thresh` 0.2, `svd_comps` 500, image size 1024 and CRF on, as in the
@@ -223,8 +229,13 @@ Fixed as code (a tested analysis script committed before the runs), not as prose
 - **Resolution.** INSID3 resizes to 1024x1024 (distorting 16:9 frames): kept as in the paper, declared. Masks are
   brought to the benchmark's metric resolution: native for CholecSeg8k, preprocessing resolution for DSAD and
   SAR-RARP50.
-- **References with an empty downsampled mask** are silently dropped by `predict_mask`. If all are empty,
-  `torch.stack([])` crashes. `min_area` must rule this out, and a test must check it.
+- **Tiny references** (corrected 2026-12-07). An earlier version of this point said that references with an empty
+  downsampled mask are silently dropped and that `torch.stack([])` crashes when all are empty. That was wrong: I had
+  not read `downsample_mask` (`INSID3/utils/data.py`). When bilinear downsampling to 64x64 leaves no patch, it falls
+  back to nearest sampling, and then to the single patch at the mask's **centroid**. Every reference therefore
+  yields at least one patch and nothing crashes. The real issue is quality: a reference of one or two patches gives a
+  one- or two-patch prototype, and for thin or non-convex objects (thread, needle, clamps) the centroid can fall
+  **outside the object**. `min_area` is there to guarantee a meaningful prototype, not to avoid an error.
 - **Statistics.** The video is the independent unit: confidence intervals use a bootstrap over test videos. Variance
   over draws (R) is reported apart from variance over folds or seeds. Comparisons across N are paired, using the same
   draws and nested sets. The headline metric and the comparisons are fixed as code before the runs.
