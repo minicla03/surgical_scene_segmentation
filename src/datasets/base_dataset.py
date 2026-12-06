@@ -21,6 +21,10 @@ class BaseSegmentationDataset(ABC):
         # raw sample: transforms are applied by TransformDataset only
         return self._load_sample(index)
 
+    def groups_of(self, indices, group_key: str) -> list:
+        """Sorted unique groups (videos / surgeries) of the samples at ``indices``."""
+        return sorted({self.samples[index][group_key] for index in indices})
+
     def log_split(self, train_groups: list, val_groups: list, test_groups: list, group_key: str) -> None:
         """Print split groups and number of samples per split."""
         

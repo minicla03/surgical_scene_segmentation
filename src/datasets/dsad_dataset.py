@@ -207,16 +207,12 @@ class DSADDataset(BaseSegmentationDataset):
         if group_by != "surgery":
             raise ValueError("DSAD splits must use group_by='surgery'.")
         if strategy == "kfold":
-            return self.create_kfold_split(
-                group_by=group_by,
-                n_folds=kwargs.get("n_folds", 4),
-                fold_index=kwargs.get("fold_index", 0),
-                test_ratio=kwargs.get("test_ratio", 0.0),
-                seed=kwargs.get("seed", 42),
-                balance=kwargs.get("balance", True),
-                n_restarts=kwargs.get("n_restarts", 30),
-                balance_min_pixel_pct=kwargs.get("balance_min_pixel_pct", 1.0),
-            )
+            known = {"n_folds", "fold_index", "test_ratio", "seed", "balance", "n_restarts",
+                     "balance_min_pixel_pct", "pin_exempt_classes", "inner_validation"}
+            unexpected = sorted(set(kwargs) - known)
+            if unexpected:
+                raise ValueError(f"Unexpected arguments for the DSAD K-fold split: {unexpected}")
+            return self.create_kfold_split(group_by=group_by, **kwargs)
         if strategy != "official":
             raise ValueError("DSAD supports only the 'official' and 'kfold' strategies.")
         if kwargs:
@@ -227,9 +223,9 @@ class DSADDataset(BaseSegmentationDataset):
         val_indices = [idx for idx, sample in enumerate(self.samples) if sample["split"] == "validation"]
         test_indices = [idx for idx, sample in enumerate(self.samples) if sample["split"] == "test"]
 
-        train_surgeries = self._get_surgeries(train_indices)
-        val_surgeries = self._get_surgeries(val_indices)
-        test_surgeries = self._get_surgeries(test_indices)
+        train_surgeries = self.groups_of(train_indices, "surgery_id")
+        val_surgeries = self.groups_of(val_indices, "surgery_id")
+        test_surgeries = self.groups_of(test_indices, "surgery_id")
 
         self.log_split(
             train_groups=train_surgeries,
@@ -244,8 +240,3 @@ class DSADDataset(BaseSegmentationDataset):
             Subset(self, val_indices),
             Subset(self, test_indices),
         )
-
-    def _get_surgeries(self, indices):
-        """Return unique surgery IDs for a set of samples."""
-
-        return sorted({self.samples[index]["surgery_id"] for index in indices})

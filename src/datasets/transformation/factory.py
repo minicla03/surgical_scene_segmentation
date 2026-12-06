@@ -11,6 +11,7 @@ import torchvision.transforms.v2.functional as TF
 from monai.transforms import MapTransform, RandomizableTransform
 
 from src.metrics.metric_manager import ValidRegion
+from src.utils.padding import padded_length, symmetric_padding
 from src.models.pretrained_normalization import resolve_pretrained_normalization
 
 
@@ -131,14 +132,14 @@ class TransformFactory:
 
         height, width = (int(v) for v in size)
         divisor = int(padding_cfg.get("divisor", 16))
-        padded_height = ((height + divisor - 1) // divisor) * divisor
-        padded_width = ((width + divisor - 1) // divisor) * divisor
-        if (padded_height, padded_width) == (height, width):
+        top, bottom = symmetric_padding(height, divisor)
+        left, right = symmetric_padding(width, divisor)
+        if top + bottom + left + right == 0:
             return None
         return ValidRegion(
-            padded_size=(padded_height, padded_width),
-            top=(padded_height - height) // 2,
-            left=(padded_width - width) // 2,
+            padded_size=(height + top + bottom, width + left + right),
+            top=top,
+            left=left,
             height=height,
             width=width,
         )
@@ -231,9 +232,8 @@ class TransformFactory:
 
         height, width = size
         divisor = padding_cfg.get("divisor", 16)
-
-        padded_height = ((height + divisor - 1) // divisor) * divisor
-        padded_width = ((width + divisor - 1) // divisor) * divisor
+        padded_height = padded_length(height, divisor)
+        padded_width = padded_length(width, divisor)
 
         transforms.append(
             SpatialPadd(

@@ -471,29 +471,9 @@ class CholecSeg8kDataset(BaseSegmentationDataset):
                 )
             )
 
-        train_videos = sorted(
-            {
-                self.samples[index]["video_id"]
-                for index in train_dataset.indices
-            }
-        )
-
-        val_videos = sorted(
-            {
-                self.samples[index]["video_id"]
-                for index in val_dataset.indices
-            }
-        )
-
-        test_videos = []
-
-        if test_dataset is not None:
-            test_videos = sorted(
-                {
-                    self.samples[index]["video_id"]
-                    for index in test_dataset.indices
-                }
-            )
+        train_videos = self.groups_of(train_dataset.indices, "video_id")
+        val_videos = self.groups_of(val_dataset.indices, "video_id")
+        test_videos = self.groups_of(test_dataset.indices, "video_id") if test_dataset is not None else []
 
         self.log_split(
             train_groups=train_videos,
