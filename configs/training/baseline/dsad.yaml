@@ -2,9 +2,3 @@
 defaults:
   - /training/baseline/default
   - _self_
-
-logging:
-  experiment_name: dsad_baseline
-  tags:
-    - dsad
-    - baseline

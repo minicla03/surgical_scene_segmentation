@@ -37,6 +37,8 @@ logging:
     num_random: 2      # uniformly sampled (fixed seed)
     exclude_classes: []  # class ids ignored when scoring images (e.g. [0] for background)
 
+  # Set here only: _self_ comes last in the defaults, so a logging block in a dataset /
+  # training / model config would be overridden (run names: src/engine/run_identity.py).
   experiment_name: ${name}_${model.name}
   tags: []
   # Appended to the W&B run name and group and to the checkpoint directory (e.g. "cvA" for the

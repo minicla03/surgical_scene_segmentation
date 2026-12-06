@@ -92,9 +92,3 @@ evaluation:
 
   foreground_only: false
   save_predictions: false
-
-logging:
-  experiment_name: cholecseg8k_dejong
-  tags:
-    - cholecseg8k
-    - dejong

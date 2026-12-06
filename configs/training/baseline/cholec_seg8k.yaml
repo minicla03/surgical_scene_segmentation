@@ -3,11 +3,6 @@ defaults:
   - /training/baseline/default
   - _self_
 
-logging:
-  experiment_name: cholecseg8k_baseline
-  tags:
-    - cholecseg8k
-    - baseline
 
 evaluation:
   metrics:
