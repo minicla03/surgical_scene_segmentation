@@ -244,7 +244,8 @@ class MetricManager:
 
         self._num_updates += 1
 
-    def _class_map(self, tensor: torch.Tensor) -> torch.Tensor:
+    def class_map(self, tensor: torch.Tensor) -> torch.Tensor:
+        """Class scores [B,C,H,W] (argmax) or class maps [B,H,W] / [B,1,H,W] -> [B,1,H,W] long."""
         if tensor.ndim == 3:
             return tensor.unsqueeze(1).long()
 
@@ -262,6 +263,8 @@ class MetricManager:
             )
 
         return tensor.argmax(dim=1, keepdim=True).long()
+
+    _class_map = class_map
 
     def _update_confusion(self, predictions: torch.Tensor, targets: torch.Tensor) -> None:
         """Add the batch to the confusion matrix (rows: ground truth, columns: prediction)."""

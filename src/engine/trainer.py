@@ -6,12 +6,15 @@ from typing import Any
 
 import numpy as np
 import torch
+from omegaconf import OmegaConf
 from tqdm import tqdm
 
-from omegaconf import OmegaConf
-
-from src.engine.losses import IGNORE_LABEL
-from src.utils.qualitative import QualitativeSampler
+from src.engine.evaluator import (  # noqa: F401  (to_native_resolution: re-exported)
+    BatchHook,
+    Evaluator,
+    prepare_batch,
+    to_native_resolution,
+)
 from src.utils.checkpoint import (
     atomic_torch_save,
     build_checkpoint_paths,
@@ -23,23 +26,6 @@ from src.utils.checkpoint import (
     restore_rng_state,
 )
 from src.engine.run_identity import artifact_base_name
-
-
-def to_native_resolution(
-    scores: torch.Tensor, native_size: tuple[int, int], valid_region=None
-) -> torch.Tensor:
-    """Class scores at the model input -> class scores at the native frame size.
-
-    The padding added by the preprocessing is cropped first (it is not part of the frame), then
-    the scores are upsampled bilinearly; the argmax is taken by the metrics afterwards.
-    """
-    if valid_region is not None:
-        scores = valid_region.crop(scores)
-    if tuple(scores.shape[-2:]) == tuple(native_size):
-        return scores
-    return torch.nn.functional.interpolate(
-        scores.float(), size=tuple(int(v) for v in native_size), mode="bilinear", align_corners=False
-    )
 
 
 class Trainer:
@@ -115,16 +101,7 @@ class Trainer:
             raise ValueError("early_stopping.min_delta must be >= 0")
 
         self.metric_names = list(self.metric_manager.names)
-        # only metrics produced at every validation epoch: HD95 / ASSD are computed every
-        # hd95_freq epochs, so monitoring them would fail (KeyError) on the other epochs
-        per_epoch = getattr(self.metric_manager, "per_epoch_names", self.metric_names)
-        available_metrics = set(per_epoch) | {"loss"}
-
-        if self.monitor not in available_metrics:
-            raise ValueError(
-                f"Early stopping monitor '{self.monitor}' is not available. "
-                f"Available metrics: {sorted(available_metrics)}"
-            )
+        self._check_monitor(self.monitor, "Early stopping monitor")
 
         # ReduceLROnPlateau is stepped with this validation metric (default: the early-stopping
         # monitor); other schedulers ignore it.
@@ -179,74 +156,41 @@ class Trainer:
         self.last_weights_path = self.last_checkpoint_path.with_name(f"weights_{self.last_checkpoint_path.name}")
         self.artifact_base_name = artifact_base_name(self.cfg, self.initial_lr)
 
-    # Forward
-    def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:
-        """Masks for the loss: pixels of the ignored training classes -> IGNORE_LABEL.
+    # Forward (src/engine/evaluator.py)
+    def _evaluator(self) -> Evaluator:
+        """Evaluator over the trainer's current model, loss and classes (built on each call:
+        model, loss_fn and the ignored classes may be replaced after construction)."""
+        return Evaluator(
+            model=self.model,
+            device=self.device,
+            metric_manager=self.metric_manager,
+            precision=str(self.cfg.train.get("precision", "32")),
+            loss_fn=self.loss_fn,
+            ignored_classes=self.train_ignored_classes,
+            qualitative_cfg=self.qualitative_cfg if self.qualitative_enabled else None,
+            seed=self.seed,
+            num_classes=self.num_classes,
+        )
 
-        The original masks are left untouched (the metrics use them)."""
-        if not self.train_ignored_classes:
-            return masks
-        ignored = torch.isin(masks, torch.as_tensor(self.train_ignored_classes, device=masks.device))
-        return masks.masked_fill(ignored, IGNORE_LABEL)
+    def _loss_targets(self, masks: torch.Tensor) -> torch.Tensor:
+        return self._evaluator().loss_targets(masks)
 
     def _mask_excluded(self, scores: torch.Tensor) -> torch.Tensor:
-        """Class scores with the ignored training classes pushed to a very low value, so the
-        softmax is over the trained classes only and they are never predicted."""
-        if not self.train_ignored_classes:
-            return scores
-        # index_fill, not scores[:, list] = value: that assignment crashes on CUDA with torch 2.0.1
-        # (U-Mamba env) under deterministic algorithms. -1e4 is representable in float16.
-        classes = torch.as_tensor(self.train_ignored_classes, device=scores.device)
-        return scores.index_fill(1, classes, -1.0e4)
+        return self._evaluator().mask_excluded(scores)
 
     def _forward(
         self,
         images: torch.Tensor,
         masks: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        return self._evaluator().forward(images, masks)
 
-        if getattr(self.model, "is_mask2former", False):
-            targets = self._loss_targets(masks) if masks is not None else None
-            predictions, loss = self.model(images, targets)
-            return self._mask_excluded(predictions), loss
-
-        predictions = self.model(images)
-
-        return self._mask_excluded(predictions), None
-
-    # Batch preparation
-    def _prepare_batch(
-        self,
-        batch: dict[str, Any],
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-    
-        images = batch["image"].to(self.device, non_blocking=True)
-        masks = batch["mask"].to(self.device, non_blocking=True)
-
-        # Semantic segmentation masks:
-        # [B, H, W] -> [B, 1, H, W]
-        if masks.ndim == 3:
-            masks = masks.unsqueeze(1)
-
-        if masks.ndim != 4:
-            raise ValueError(
-                f"Invalid mask shape: {tuple(masks.shape)}. "
-                "Expected [B, 1, H, W] for multiclass semantic segmentation."
-            )
-
-        if masks.shape[1] != 1:
-            raise ValueError(
-                f"Invalid mask channel dimension: {tuple(masks.shape)}. "
-                "Expected [B, 1, H, W], not one-hot [B, C, H, W]."
-            )
-
-        return images, masks
+    def _prepare_batch(self, batch: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+        return prepare_batch(batch, self.device)
 
     # AMP
     def _autocast(self):
-        precision = str(self.cfg.train.get("precision", "32"))
-        enabled = precision == "16-mixed" and self.device.type == "cuda"
-        return torch.amp.autocast(device_type="cuda", enabled=enabled)
+        return self._evaluator().autocast()
 
     def _optimizer_step(self) -> None:
         if self.scaler is not None:
@@ -291,20 +235,12 @@ class Trainer:
             leave=False,
         )
 
+        evaluator = self._evaluator()
         for step, batch in enumerate(progress):
-            
-            images, masks = self._prepare_batch(batch)
+            images, masks = evaluator.prepare_batch(batch)
 
-            with self._autocast():
-                predictions, loss = self._forward(images, masks)
-
-                if loss is None:
-                    if self.loss_fn is None:
-                        raise RuntimeError(
-                            "Model returned no loss and no loss function is configured."
-                        )
-
-                    loss = self.loss_fn(predictions, self._loss_targets(masks))
+            with evaluator.autocast():
+                predictions, loss = evaluator.forward_with_loss(images, masks)
 
             # Average over the real size of the accumulation group: the last group
             # of the epoch can be smaller than accumulation_steps.
@@ -336,15 +272,19 @@ class Trainer:
         return loss_value, metrics, per_class
 
 
-    def _resolve_scheduler_monitor(self, name: str) -> str:
+    def _check_monitor(self, name: str, option: str) -> str:
+        """``name`` must be produced at every validation epoch: HD95 / ASSD are computed every
+        hd95_freq epochs only, so monitoring them would fail (KeyError) on the other epochs."""
         per_epoch = getattr(self.metric_manager, "per_epoch_names", self.metric_names)
         available = set(per_epoch) | {"loss"}
         if name not in available:
             raise ValueError(
-                f"train.scheduler_monitor '{name}' is not a validation metric. "
-                f"Available: {sorted(available)}"
+                f"{option} '{name}' is not available. Available metrics: {sorted(available)}"
             )
         return name
+
+    def _resolve_scheduler_monitor(self, name: str) -> str:
+        return self._check_monitor(name, "train.scheduler_monitor")
 
     def _is_plateau_scheduler(self) -> bool:
         return isinstance(self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
@@ -368,84 +308,24 @@ class Trainer:
         return epoch + self.eval_freq > self.max_epochs
 
     # Validation
-    @torch.no_grad()
     def validate(
         self,
         epoch: int,
         extra: bool | None = None,
         loader: torch.utils.data.DataLoader | None = None,
         desc: str | None = None,
+        batch_hook: BatchHook | None = None,
     ) -> tuple[float, dict[str, float], dict[str, float], dict[str, torch.Tensor] | None]:
-        """Evaluation pass on ``loader`` (default: the validation loader).
+        """Evaluation pass on ``loader`` (default: the validation loader), see Evaluator.evaluate.
 
         ``extra`` enables the expensive metrics (HD95); by default they run on the epochs
         chosen by ``_hd95_due``. ``desc`` is the progress-bar label."""
         loader = self.val_loader if loader is None else loader
-
         if extra is None:
             extra = self._hd95_due(epoch)
-
-        self.model.eval()
-        self.metric_manager.reset()
-
-        running_loss = 0.0
-        num_batches = 0
-
-        sampler = None
-        if self.qualitative_enabled:
-            sampler = QualitativeSampler.from_config(
-                self.qualitative_cfg, self.num_classes, seed=self.seed,
-                # same classes left out of the evaluation as the metrics (data.excluded_classes)
-                ignore_classes=getattr(self.metric_manager, "excluded_classes", ()),
-            )
-
-        progress = tqdm(
-            loader,
-            desc=desc or f"Epoch {epoch} [Val]",
-            leave=False,
+        return self._evaluator().evaluate(
+            loader, extra=extra, desc=desc or f"Epoch {epoch} [Val]", batch_hook=batch_hook
         )
-
-        for batch in progress:
-            images, masks = self._prepare_batch(batch)
-
-            with self._autocast():
-                predictions, loss = self._forward(images, masks)
-
-                if loss is None:
-                    if self.loss_fn is None:
-                        raise RuntimeError("Model returned no loss and no loss function is configured.")
-                    loss = self.loss_fn(predictions, self._loss_targets(masks))
-
-            if "mask_native" in batch:
-                # evaluation.native_resolution: metrics against the original annotation
-                native_masks = batch["mask_native"].to(self.device, non_blocking=True).long()
-                if native_masks.ndim == 3:
-                    native_masks = native_masks.unsqueeze(1)
-                native_scores = to_native_resolution(
-                    predictions.detach(), native_masks.shape[-2:], self.metric_manager.valid_region
-                )
-                self.metric_manager.update(native_scores, native_masks, extra=extra, native=True)
-            else:
-                self.metric_manager.update(predictions.detach(), masks.detach(), extra=extra)
-
-            running_loss += loss.detach().item()
-            num_batches += 1
-
-            if sampler is not None:
-                sampler.update(images, masks, predictions.detach())
-
-            progress.set_postfix(loss=f"{loss.item():.4f}")
-
-        metrics = self.metric_manager.compute()
-        loss_value = running_loss / max(num_batches, 1)
-        per_class = self.metric_manager.compute_per_class()
-
-        qualitative_batch = sampler.result() if sampler is not None else None
-        if qualitative_batch is not None:
-            # same matrix the accumulated Dice/IoU are computed from
-            qualitative_batch["confusion_matrix"] = self.metric_manager.confusion_matrix().numpy()
-
-        return loss_value, metrics, per_class, qualitative_batch
 
     # Checkpoint
     def _save_checkpoint(
@@ -783,133 +663,9 @@ class Trainer:
         if not has_validation and self.early_stopping_enabled:
             raise ValueError("Without a validation set train.early_stopping.enabled must be false.")
 
-        # A resumed run whose early stopping had already triggered (e.g. walltime hit during the
-        # final evaluation) must not train past the epoch where it stopped.
-        already_stopped = (
-            self.start_epoch > 1
-            and has_validation
-            and self.early_stopping_enabled
-            and self.epochs_without_improvement >= self.patience
-        )
-        if already_stopped:
-            self.stopped_early = True
-            print(
-                f"[Resume] Early stopping had already triggered at epoch {self.start_epoch - 1} "
-                f"({self.epochs_without_improvement} epochs without improvement, "
-                f"patience={self.patience}). Skipping training loop.",
-                flush=True,
-            )
-        elif self.start_epoch > self.max_epochs:
-            print(
-                f"[Resume] Checkpoint already reached epoch {self.start_epoch - 1} "
-                f"(>= max_epochs={self.max_epochs}). Skipping training loop.",
-                flush=True,
-            )
-        else:
+        if not self._training_already_done(has_validation):
             for epoch in range(self.start_epoch, self.max_epochs + 1):
-
-                epoch_start = time.perf_counter()
-                should_stop = False
-
-                # Train
-                train_loss, train_metrics, train_per_class = self.train_epoch(epoch)
-                train_metrics["loss"] = train_loss
-                last_epoch_metrics = train_metrics
-
-                # Validation
-                if has_validation and epoch % self.eval_freq == 0:
-                    val_loss, val_metrics, per_class_results, qualitative_batch = self.validate(epoch)
-                    val_metrics["loss"] = val_loss
-                    last_epoch_metrics = val_metrics
-
-                    self._log_epoch(
-                        epoch=epoch,
-                        train_metrics=train_metrics,
-                        val_metrics=val_metrics,
-                        val_per_class=per_class_results,
-                        train_per_class=train_per_class,
-                        qualitative_batch=qualitative_batch,
-                    )
-
-                    improved = self._update_best(epoch, val_metrics)
-
-                    self.last_epoch = epoch
-                    self.last_metrics = dict(val_metrics)
-                    self.last_per_class = dict(per_class_results)
-                    if qualitative_batch is not None:
-                        self._last_qualitative = (epoch, qualitative_batch)
-                        if improved:
-                            self._best_qualitative = (epoch, qualitative_batch)
-                    if improved:
-                        self.best_per_class = dict(per_class_results)
-
-                    if not improved:
-                        self.epochs_without_improvement += 1
-
-                    epoch_time = time.perf_counter() - epoch_start
-                    epoch_results = {
-                        "epoch": epoch,
-                        "train": train_metrics,
-                        "val": val_metrics,
-                        "train_per_class": train_per_class,
-                        "per_class": per_class_results,
-                        "val_per_class": per_class_results,
-                        "epoch_time": epoch_time,
-                    }
-                    self.history.append(epoch_results)
-
-                    print(
-                        f"[Epoch {epoch:03d}] "
-                        f"train_loss={train_metrics.get('loss', float('nan')):.4f} "
-                        f"val_loss={val_metrics.get('loss', float('nan')):.4f} "
-                        f"{self.monitor}={val_metrics.get(self.monitor, float('nan')):.4f}"
-                    )
-
-                    if improved:
-                        print(f"  -> New best checkpoint ({self.monitor}={self.best_score:.4f})")
-
-                    # Early stopping
-                    if self.early_stopping_enabled and self.epochs_without_improvement >= self.patience:
-                        print("Early stopping triggered.")
-                        should_stop = True
-                        self.stopped_early = True
-
-                else:
-                    epoch_time = time.perf_counter() - epoch_start
-                    if not has_validation:
-                        self._log_epoch(
-                            epoch=epoch,
-                            train_metrics=train_metrics,
-                            val_metrics={},
-                            train_per_class=train_per_class,
-                        )
-                        self.last_epoch = epoch
-                        self.last_metrics = dict(train_metrics)
-                        self.last_per_class = dict(train_per_class)
-                        print(f"[Epoch {epoch:03d}] train_loss={train_loss:.4f} "
-                              f"lr={self.optimizer.param_groups[0]['lr']:.2e}")
-                    epoch_results = {
-                        "epoch": epoch,
-                        "train": train_metrics,
-                        "train_per_class": train_per_class,
-                        "epoch_time": epoch_time,
-                    }
-                    self.history.append(epoch_results)
-
-                if self.scheduler is not None:
-                    if self._is_plateau_scheduler():
-                        # needs the validation metric: stepped only on validated epochs
-                        if not has_validation or epoch % self.eval_freq == 0:
-                            self.scheduler.step(last_epoch_metrics[self.scheduler_monitor])
-                    else:
-                        self.scheduler.step()
-
-                self._save_end_of_epoch_checkpoints(
-                    epoch=epoch,
-                    metrics=last_epoch_metrics,
-                )
-
-                if should_stop:
+                if self._run_epoch(epoch, has_validation):
                     break
 
         self._save_final_weights()
@@ -935,3 +691,153 @@ class Trainer:
             "best_checkpoint": str(self.best_checkpoint_path),
             "last_checkpoint": str(self.last_checkpoint_path),
         }
+
+    def _training_already_done(self, has_validation: bool) -> bool:
+        """A resumed run with nothing left to train (early stopping already triggered, or
+        max_epochs reached): the training loop is skipped."""
+        # e.g. walltime hit during the final evaluation: never train past the stopping epoch
+        already_stopped = (
+            self.start_epoch > 1
+            and has_validation
+            and self.early_stopping_enabled
+            and self.epochs_without_improvement >= self.patience
+        )
+        if already_stopped:
+            self.stopped_early = True
+            print(
+                f"[Resume] Early stopping had already triggered at epoch {self.start_epoch - 1} "
+                f"({self.epochs_without_improvement} epochs without improvement, "
+                f"patience={self.patience}). Skipping training loop.",
+                flush=True,
+            )
+            return True
+        if self.start_epoch > self.max_epochs:
+            print(
+                f"[Resume] Checkpoint already reached epoch {self.start_epoch - 1} "
+                f"(>= max_epochs={self.max_epochs}). Skipping training loop.",
+                flush=True,
+            )
+            return True
+        return False
+
+    def _run_epoch(self, epoch: int, has_validation: bool) -> bool:
+        """Train one epoch, validate it when due, step the scheduler, save the checkpoints.
+
+        Returns True when early stopping triggered."""
+        epoch_start = time.perf_counter()
+
+        train_loss, train_metrics, train_per_class = self.train_epoch(epoch)
+        train_metrics["loss"] = train_loss
+
+        validated = has_validation and epoch % self.eval_freq == 0
+        should_stop = False
+        if validated:
+            epoch_metrics, should_stop = self._validation_epoch(
+                epoch, train_metrics, train_per_class, epoch_start
+            )
+        else:
+            epoch_metrics = train_metrics
+            self._train_only_epoch(epoch, train_metrics, train_per_class, epoch_start,
+                                   has_validation)
+
+        if self.scheduler is not None:
+            if self._is_plateau_scheduler():
+                # needs the validation metric: stepped only on validated epochs
+                if not has_validation or validated:
+                    self.scheduler.step(epoch_metrics[self.scheduler_monitor])
+            else:
+                self.scheduler.step()
+
+        self._save_end_of_epoch_checkpoints(epoch=epoch, metrics=epoch_metrics)
+        return should_stop
+
+    def _validation_epoch(
+        self,
+        epoch: int,
+        train_metrics: dict[str, float],
+        train_per_class: dict[str, float],
+        epoch_start: float,
+    ) -> tuple[dict[str, float], bool]:
+        """Validate, log, update the best checkpoint and the early-stopping counter.
+
+        Returns the validation metrics and whether early stopping triggered."""
+        val_loss, val_metrics, per_class_results, qualitative_batch = self.validate(epoch)
+        val_metrics["loss"] = val_loss
+
+        self._log_epoch(
+            epoch=epoch,
+            train_metrics=train_metrics,
+            val_metrics=val_metrics,
+            val_per_class=per_class_results,
+            train_per_class=train_per_class,
+            qualitative_batch=qualitative_batch,
+        )
+
+        improved = self._update_best(epoch, val_metrics)
+
+        self.last_epoch = epoch
+        self.last_metrics = dict(val_metrics)
+        self.last_per_class = dict(per_class_results)
+        if qualitative_batch is not None:
+            self._last_qualitative = (epoch, qualitative_batch)
+            if improved:
+                self._best_qualitative = (epoch, qualitative_batch)
+        if improved:
+            self.best_per_class = dict(per_class_results)
+        else:
+            self.epochs_without_improvement += 1
+
+        self.history.append({
+            "epoch": epoch,
+            "train": train_metrics,
+            "val": val_metrics,
+            "train_per_class": train_per_class,
+            # both keys kept: checkpoints and final_results_*.json files already use them
+            "per_class": per_class_results,
+            "val_per_class": per_class_results,
+            "epoch_time": time.perf_counter() - epoch_start,
+        })
+
+        print(
+            f"[Epoch {epoch:03d}] "
+            f"train_loss={train_metrics.get('loss', float('nan')):.4f} "
+            f"val_loss={val_metrics.get('loss', float('nan')):.4f} "
+            f"{self.monitor}={val_metrics.get(self.monitor, float('nan')):.4f}"
+        )
+        if improved:
+            print(f"  -> New best checkpoint ({self.monitor}={self.best_score:.4f})")
+
+        if self.early_stopping_enabled and self.epochs_without_improvement >= self.patience:
+            print("Early stopping triggered.")
+            self.stopped_early = True
+            return val_metrics, True
+        return val_metrics, False
+
+    def _train_only_epoch(
+        self,
+        epoch: int,
+        train_metrics: dict[str, float],
+        train_per_class: dict[str, float],
+        epoch_start: float,
+        has_validation: bool,
+    ) -> None:
+        """An epoch without validation: not due (eval_freq) or no validation set at all."""
+        epoch_time = time.perf_counter() - epoch_start
+        if not has_validation:
+            self._log_epoch(
+                epoch=epoch,
+                train_metrics=train_metrics,
+                val_metrics={},
+                train_per_class=train_per_class,
+            )
+            self.last_epoch = epoch
+            self.last_metrics = dict(train_metrics)
+            self.last_per_class = dict(train_per_class)
+            print(f"[Epoch {epoch:03d}] train_loss={train_metrics['loss']:.4f} "
+                  f"lr={self.optimizer.param_groups[0]['lr']:.2e}")
+        self.history.append({
+            "epoch": epoch,
+            "train": train_metrics,
+            "train_per_class": train_per_class,
+            "epoch_time": epoch_time,
+        })
