@@ -275,3 +275,31 @@ runs sit next to the supervised runs and use the same metric names.
   worst-Dice selection is not used: it depends on the model, so it would differ between runs.
 - **Analysis**: the pre-registered analysis (8.5) runs as its own W&B run (`job_type` = `insid3_analysis`) and logs
   the N curves, the paired INSID3-vs-probe differences with their confidence intervals, and the coverage tables.
+
+## 9. Implementation plan (proposed 2026-12-07, to approve)
+
+Done so far: shared split helper (`src/datasets/split_config.py`), class-area statistics, cross-env metric check,
+fast INSID3 path with exact-equivalence test (`src/insid3/fast.py`), reference extraction
+(`src/insid3/references.py`, `scripts/insid3/extract_references.py`, `configs/insid3/references.yaml`).
+
+Next components, in this order. Each one is tested before the next starts.
+
+1. **Runner** (`insid3_experiment.py`, its own entry point and Hydra config; `start_experiment.py` is not touched).
+   One job = one (dataset, split). It loads the manifest and encodes every reference frame that appears in any
+   draw once, keeping the debiased features in GPU memory. Then it loops over the test frames, with the target as
+   the outer loop: target features and clustering once, then the nearest-neighbour maps to every reference image,
+   then every (protocol, N, draw, class) prediction from those. Outputs per target and cell: the per-class binary
+   masks (bilinear and CRF, as the paper evaluates them) and the composed class map (section 8.2). They are written
+   as compressed arrays at the benchmark's metric resolution under `/work/tesi_cmininno/insid3/predictions/`.
+   The job can resume: targets already written are skipped, so a job that hits its walltime continues.
+2. **Linear probe** in the same job, on the same cached features: one fit per (protocol, N, draw, class or
+   frame-budget set), L-BFGS to convergence, fixed L2 (section 8.3). Predictions are written in the same format.
+3. **Evaluation** (`scripts/insid3/evaluate.py`): reads the predictions, computes `MetricManager` with the
+   benchmark's configuration and resolution (cross-env equivalence already verified), plus the paper protocol
+   (binary IoU on frames with the class), coverage and the correct-empty rate. Writes the raw per-image per-class
+   table (TP/FP/FN) and logs one W&B run per cell with the fixed-frame qualitatives (section 8.7).
+4. **Pre-registered analysis** (`scripts/insid3/analysis.py`): written, tested on synthetic tables and committed
+   **before** the campaign. It refuses incomplete grids.
+5. **Validation pilot**: L2 sensitivity of the probe and a timing measurement of the runner on one split. The
+   pilot fixes the walltime and job shape of the campaign.
+6. **Campaign**: 6 (dataset, split) jobs (CholecSeg8k folds 0-3, DSAD, SAR-RARP50), then evaluation and analysis.
