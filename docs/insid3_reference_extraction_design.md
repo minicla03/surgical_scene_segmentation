@@ -83,7 +83,11 @@ Decision (user, 2026-12-04): approach 1, with the one-frame-per-video rule below
   these are the frames the trained models actually trained on; to be confirmed against how the benchmark builds train).
 - A frame is eligible for class c if the class mask covers at least `min_area` of the frame (default: about 0.1% of
   the frame, roughly 4 patches of the 64x64 token grid INSID3 uses at 1024 px; my call, to be checked on the class
-  area distributions). *Correction 2026-12-07: this line used to say that INSID3 silently drops a reference whose
+  area distributions). **Decided 2026-12-07: `min_area` = 0.05% of the frame (about 2 patches of the 64x64 grid).**
+  It removes only references that would collapse to a single (centroid) patch, keeps every video of every class
+  except SAR-RARP50 Clamps (31 -> 28 surgeries), and stays close to the paper's unfiltered random sampling. 0.1%
+  was rejected: it removes whole videos of L-hook Electrocautery in CholecSeg8k. Data:
+  `docs/reports/insid3/*_class_area.csv`. *Correction 2026-12-07: this line used to say that INSID3 silently drops a reference whose
   downsampled mask is empty. It does not: `downsample_mask` falls back to nearest sampling and then to the single
   patch at the mask's centroid. See 8.6.*
 - **One frame per video**: inside a sequence, videos are visited in a shuffled round-robin, one eligible frame each,
