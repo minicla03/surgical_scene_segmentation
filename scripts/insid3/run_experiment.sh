@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=insid3-run
-#SBATCH --partition=all_usr_prod
+#SBATCH --partition=boost_usr_prod
 #SBATCH --account=tesi_cmininno
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -30,7 +30,7 @@ cd "$REPO"
 MAX_RESUBMIT=${MAX_RESUBMIT:-5}
 RESUBMIT_COUNT=${RESUBMIT_COUNT:-0}
 nvidia-smi -L
-echo "args: $* | resubmit ${RESUBMIT_COUNT}/${MAX_RESUBMIT} | commit $(git -C "$REPO" rev-parse HEAD)"
+echo "args: $* | resubmit ${RESUBMIT_COUNT}/${MAX_RESUBMIT} | commit $($PY -c "import sys; sys.path.insert(0, '$REPO'); from src.insid3.runner import git_commit; print(git_commit('$REPO'))")"
 
 $PY insid3_experiment.py "$@" &
 CHILD=$!

@@ -74,6 +74,31 @@ def code_hash(insid3_root: Path) -> dict[str, str]:
 
 
 def git_commit(path: Path) -> str:
+    """HEAD commit of a repository or worktree, read from the .git files.
+
+    The compute nodes have no ``git`` binary, so ``git rev-parse`` is only a fallback.
+    """
+    try:
+        git = Path(path) / ".git"
+        if git.is_file():                                   # worktree: "gitdir: <dir>"
+            git = Path(git.read_text().split("gitdir:", 1)[1].strip())
+        common = git
+        if (git / "commondir").exists():                    # worktree refs live in the main .git
+            common = (git / (git / "commondir").read_text().strip()).resolve()
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref:"):
+            return head                                     # detached HEAD
+        ref = head.split(":", 1)[1].strip()
+        for base in (git, common):
+            if (base / ref).exists():
+                return (base / ref).read_text().strip()
+        packed = common / "packed-refs"
+        if packed.exists():
+            for line in packed.read_text().splitlines():
+                if line.endswith(" " + ref):
+                    return line.split()[0]
+    except Exception:  # noqa: BLE001
+        pass
     try:
         return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
     except Exception:  # noqa: BLE001
@@ -261,7 +286,7 @@ class Runner:
                   "targets": self.target_ids}
         lay_path = self.run_dir / "layout.json"
         lay_text = json.dumps(layout, indent=1)
-        if lay_path.exists() and json.loads(lay_path.read_text()) != layout:
+        if lay_path.exists() and json.loads(lay_path.read_text()) != json.loads(lay_text):
             raise RuntimeError(f"{lay_path} differs from this run's layout")
         if not lay_path.exists():
             atomic_write_text(lay_path, lay_text)

@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=insid3-resume-test
-#SBATCH --partition=all_usr_prod
+#SBATCH --partition=boost_usr_prod
 #SBATCH --account=tesi_cmininno
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
