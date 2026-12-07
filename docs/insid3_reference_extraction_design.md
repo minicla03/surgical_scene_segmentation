@@ -384,3 +384,36 @@ What was built for steps 1-2 (`insid3_experiment.py`, `src/insid3/{runner,probe,
   - a run stopped by `stop_after` and resumed, an uninterrupted run, and a run stopped by a real SIGUSR1 and
     resumed, which must hold identical arrays;
   - a run that meets a target file with a foreign fingerprint, which must refuse to continue.
+- **Confirmed by the user (2026-12-07).** The points above: maps plus counts instead of per-class masks, probe
+  L2 = 1e-4, and 45 GB GPUs. These GPUs require partition `boost_usr_prod` on this cluster (more than 24 GB of
+  VRAM).
+- **Extra outputs (requested 2026-12-07; runner version 2).**
+  - INSID3 internal diagnostics per (cell, class):
+    - whether the forward step fell back to the top-10% quantile (no positive similarity);
+    - the `combined` score of the seed cluster;
+    - the number of clusters above `merge_threshold`;
+    - per target, the number of clusters of the target clustering.
+  - Composition conflicts per (cell, method): pixels claimed by two or more classes, and of those, the pixels
+    won and lost by the ground-truth class (`compose.conflict_stats`). They measure how much the tie-break rule
+    of 8.2 decides.
+
+  The masks are unchanged: the diagnostics are read only.
+- **W&B monitoring run** per runner job (`job_type` = `insid3_inference`). Its deterministic id comes from the
+  run directory, so a resumed job continues the same run. It logs:
+  - progress and seconds per target;
+  - reference encoding time and probe fitting time;
+  - probe convergence;
+  - exit status.
+
+  The metrics stay in the evaluation runs (8.7).
+- **One GPU model (2026-12-07).** The official INSID3 output depends on the GPU model. The same 192 cases of
+  `check_fast_equivalence` were run on an A40 (job 250095) and an L40S (job 250284). Most cases differ slightly
+  (cases differing: CholecSeg8k 21/24, SAR-RARP50 20-21/27). The mean IoU moves by +0.2 and +0.1 on CholecSeg8k,
+  and by -1.7 and -1.2 on SAR-RARP50, for bilinear and CRF. Likely cause: bf16 and TF32 kernels differ between
+  Ampere and Ada. On the same GPU model the output is deterministic (resume test: identical arrays).
+  Consequences:
+  - The whole campaign runs on L40S only (`--constraint=gpu_L40S_45G`).
+  - The GPU model is part of the fingerprint, so a resume on another model writes to a new directory instead of
+    mixing results.
+  - The hardware sensitivity is declared as a limitation of the numbers, and it bounds the precision of
+    comparisons with the paper.

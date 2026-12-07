@@ -31,3 +31,7 @@ encode_batch: 8         # reference encoding batch (the equivalence test used 8)
 limit_targets: null     # first K targets by frame id
 stop_after: null        # simulate the walltime signal after K targets of this invocation
 tag: ""                 # free label, part of the run directory name
+
+wandb:                  # one monitoring run per runner job (progress, timing, probe fits); metrics come from evaluation
+  enabled: true
+  mode: online          # project / entity from configs/config.yaml (logging.wandb)

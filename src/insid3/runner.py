@@ -22,7 +22,13 @@ Outputs (one ``.npz`` per target, written atomically) under the run directory:
   INSID3: the official binary mask of the class (before composition). Probe: binary probe > 0.5
   (per class) or the class in the argmax map (frame budget). Pixels of excluded classes and labels
   outside the class range are left out, as in the benchmark metrics;
-- ``candidates`` int32 (cells, classes): INSID3 candidate patches, -1 if not queried.
+- ``candidates`` int32 (cells, classes): INSID3 candidate patches, -1 if not queried;
+- INSID3 diagnostics per (cells, classes), -1 / NaN if not queried: ``forward_fallback`` int8 (no
+  positive forward similarity, top-10% quantile used), ``seed_score`` float32 (``combined`` of the
+  seed cluster), ``merged_clusters`` int16 (clusters above ``merge_threshold``); ``num_clusters``
+  of the target's clustering;
+- ``conflicts`` int32 (cells, methods, 3): pixels claimed by several classes, of which won and lost
+  by the ground-truth class (``compose.conflict_stats``); -1 for the multi-class probe.
 
 Resume: a target whose file exists is skipped. Each file carries the run fingerprint; a file with
 another fingerprint stops the run. On SIGUSR1 the runner finishes the current target and exits
@@ -45,7 +51,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from src.insid3.compose import compose_binary_probes, compose_insid3, empty_map
+from src.insid3.compose import compose_binary_probes, compose_insid3, conflict_stats, empty_map
 from src.insid3.probe import IGNORE, ProbeFit, fit_probe, probe_logits
 from src.insid3.references import frame_identity
 
@@ -53,7 +59,7 @@ EXIT_INCOMPLETE = 3      # stopped before the end, after completing at least one
 EXIT_NO_PROGRESS = 4     # stopped before completing any new target: do not resubmit blindly
 METHODS = ("insid3_bilinear", "insid3_crf", "probe")
 REFINERS = ("bilinear", "crf")
-RUNNER_VERSION = 1
+RUNNER_VERSION = 2   # 2: INSID3 diagnostics and composition conflicts
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # Files whose content determines the results: their hash is part of the fingerprint.
 CODE_FILES = ("src/insid3/fast.py", "src/insid3/probe.py", "src/insid3/compose.py", "src/insid3/runner.py",
@@ -239,7 +245,7 @@ class Runner:
     def __init__(self, *, fast, dataset, dataset_name: str, manifest: dict, cells: list[Cell],
                  targets: list[int], class_names: list[str], excluded: set[int], background: int,
                  metric_size: tuple[int, int] | None, run_dir: Path, fingerprint: dict, probe_cfg: dict,
-                 log=print) -> None:
+                 log=print, on_target=None) -> None:
         self.fast = fast
         self.dataset = dataset
         self.name = dataset_name
@@ -256,6 +262,7 @@ class Runner:
         self.fp_id = fingerprint_id(fingerprint)
         self.probe_cfg = dict(probe_cfg)
         self.log = log
+        self.on_target = on_target      # callback(done, total, seconds) after every written target
         self.device = fast.model.device
         samples = dataset.samples
         self.id_to_index = {frame_identity(dataset_name, s)[0]: i for i, s in enumerate(samples)}
@@ -404,6 +411,12 @@ class Runner:
         maps = np.zeros((n_cells, n_methods, *metric_size), dtype=np.uint8)
         binary = np.full((n_cells, n_methods, k, 3), -1, dtype=np.int32)
         candidates = np.full((n_cells, k), -1, dtype=np.int32)
+        # INSID3 diagnostics per (cell, class); -1 / NaN where the class is not queried
+        fallback = np.full((n_cells, k), -1, dtype=np.int8)
+        seed_score = np.full((n_cells, k), np.nan, dtype=np.float32)
+        merged = np.full((n_cells, k), -1, dtype=np.int16)
+        # composition conflicts per (cell, method): (conflict, won, lost); -1 for the multi-class probe
+        conflicts = np.full((n_cells, n_methods, 3), -1, dtype=np.int32)
         memo: dict[tuple[int, tuple[str, ...]], tuple] = {}
 
         for ci, cell in enumerate(self.cells):
@@ -417,16 +430,20 @@ class Runner:
                     pred = fast.predict_small(state, self.ref_deb[[self.ref_pos[f] for f in refs]],
                                               [self.small_mask(f, cls) for f in refs], [nn[f] for f in refs])
                     finals = {r: fast.finalize(pred.mask, state, r).reshape(native).bool() for r in REFINERS}
-                    memo[key] = (pred.pixel_score, finals, pred.candidates)
-                score, finals, cand = memo[key]
+                    memo[key] = (pred.pixel_score, finals, pred)
+                score, finals, pred = memo[key]
                 scores[cls] = score
                 for r in REFINERS:
                     masks[r][cls] = finals[r]
-                candidates[ci, cls] = cand
+                candidates[ci, cls] = pred.candidates
+                fallback[ci, cls] = int(pred.forward_fallback)
+                seed_score[ci, cls] = pred.seed_score
+                merged[ci, cls] = pred.merged_clusters
             for mi, r in enumerate(REFINERS):
                 cmap = (compose_insid3(masks[r], scores, self.background) if queries
                         else empty_map(native, self.background, self.device))
                 maps[ci, mi] = to_metric_resolution(cmap, self.metric_size).cpu().numpy().astype(np.uint8)
+                conflicts[ci, mi] = conflict_stats(masks[r], cmap, gt, valid)
                 for cls in queries:
                     binary[ci, mi, cls] = binary_counts(masks[r][cls], gt == cls, valid)
             # ---- probe
@@ -438,6 +455,7 @@ class Runner:
                         else empty_map(native, self.background, self.device))
                 for cls, p in probs.items():
                     binary[ci, pi, cls] = binary_counts(p > 0.5, gt == cls, valid)
+                conflicts[ci, pi] = conflict_stats({c: p > 0.5 for c, p in probs.items()}, cmap, gt, valid)
             else:
                 fit = self.probes.get(cell.key())
                 if fit is None:
@@ -448,7 +466,9 @@ class Runner:
                 for cls in queries:
                     binary[ci, pi, cls] = binary_counts(cmap == cls, gt == cls, valid)
             maps[ci, pi] = to_metric_resolution(cmap, self.metric_size).cpu().numpy().astype(np.uint8)
-        return {"maps": maps, "binary": binary, "candidates": candidates}
+        return {"maps": maps, "binary": binary, "candidates": candidates, "forward_fallback": fallback,
+                "seed_score": seed_score, "merged_clusters": merged, "conflicts": conflicts,
+                "num_clusters": np.array(state.num_clusters, dtype=np.int32)}
 
     def run(self, stop: StopFlag) -> int:
         """Process the missing targets; return 0 when all are done, EXIT_INCOMPLETE if stopped."""
@@ -472,6 +492,8 @@ class Runner:
                             gpu=np.array(gpu), seconds=np.array(elapsed))
             done_now += 1
             self.log(f"[runner] {frame_id}: {elapsed:.1f}s")
+            if self.on_target is not None:
+                self.on_target(count_done(self.run_dir), len(self.target_ids), elapsed)
         total = sum(1 for f in self.target_ids if target_file(self.run_dir, f).exists())
         if total == len(self.target_ids):
             atomic_write_text(self.run_dir / "DONE", json.dumps({"targets": total, "fingerprint_id": self.fp_id}))

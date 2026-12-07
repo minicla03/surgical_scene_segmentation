@@ -100,6 +100,10 @@ class Prediction:
     mask: torch.Tensor          # (h, w) bool, feature resolution, before finalisation
     pixel_score: torch.Tensor   # (h, w) float: score of the pixel's cluster, -inf where no candidate
     candidates: int             # number of candidate patches (0 -> empty mask, as in the official code)
+    # Diagnostics (read only, the algorithm is unchanged)
+    forward_fallback: bool = False   # no positive forward similarity: top-10% quantile used instead
+    seed_score: float = float("nan")  # ``combined`` score of the seed cluster (NaN if no seed)
+    merged_clusters: int = 0         # clusters with ``combined`` > merge_threshold (seed included)
 
 
 class FastINSID3:
@@ -212,7 +216,8 @@ class FastINSID3:
         # Candidate localisation (_locate_candidates)
         sim_fwd = torch.einsum('bchw,cd->bhw', target.feat_deb, ref_prototype).squeeze(0)
         forward_mask = sim_fwd > 0
-        if forward_mask.sum() == 0:
+        forward_fallback = bool(forward_mask.sum() == 0)
+        if forward_fallback:
             forward_mask = sim_fwd > float(torch.quantile(sim_fwd, 0.9))
         votes = torch.zeros((h, w), dtype=torch.int32, device=sim_fwd.device)
         for m in range(s_refs):
@@ -225,21 +230,25 @@ class FastINSID3:
 
         no_score = torch.full((h, w), float("-inf"), device=sim_fwd.device)
         if candidate_mask.sum() == 0:
-            return Prediction(mask=candidate_mask, pixel_score=no_score, candidates=0)
-        mask, combined = self._seed_and_aggregate(candidate_mask, target, ref_prototype, h, w)
+            return Prediction(mask=candidate_mask, pixel_score=no_score, candidates=0,
+                              forward_fallback=forward_fallback)
+        mask, combined, seed_id = self._seed_and_aggregate(candidate_mask, target, ref_prototype, h, w)
         if combined is None:
-            return Prediction(mask=mask, pixel_score=no_score, candidates=int(candidate_mask.sum()))
+            return Prediction(mask=mask, pixel_score=no_score, candidates=int(candidate_mask.sum()),
+                              forward_fallback=forward_fallback)
         valid = target.labels >= 0
         pixel_score = no_score.clone()
         pixel_score[valid] = combined[target.labels[valid]].to(pixel_score.dtype)
-        return Prediction(mask=mask, pixel_score=pixel_score, candidates=int(candidate_mask.sum()))
+        return Prediction(mask=mask, pixel_score=pixel_score, candidates=int(candidate_mask.sum()),
+                          forward_fallback=forward_fallback, seed_score=float(combined[seed_id]),
+                          merged_clusters=int((combined > self.model.merge_threshold).sum()))
 
     def _seed_and_aggregate(self, candidate_mask, target: TargetState, ref_prototype, h, w):
-        """``INSID3._seed_and_aggregate``, also returning the per-cluster ``combined`` score."""
+        """``INSID3._seed_and_aggregate``, also returning the per-cluster ``combined`` score and the seed id."""
         cluster_labels, k_clusters = target.labels, target.num_clusters
         matched_mask = candidate_mask & (cluster_labels >= 0)
         if matched_mask.sum() == 0:
-            return candidate_mask, None
+            return candidate_mask, None, None
 
         matched_ids, n_pixels = cluster_labels[matched_mask].unique(return_counts=True)
 
@@ -273,7 +282,7 @@ class FastINSID3:
         final_mask = torch.zeros(h, w, dtype=torch.bool, device=cluster_labels.device)
         valid = cluster_labels >= 0
         final_mask[valid] = combined[cluster_labels[valid]] > self.model.merge_threshold
-        return final_mask, combined
+        return final_mask, combined, seed_id
 
     @torch.no_grad()
     def finalize(self, mask: torch.Tensor, target: TargetState, refiner: str) -> torch.Tensor:

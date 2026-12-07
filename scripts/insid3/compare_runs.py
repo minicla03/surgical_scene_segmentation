@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-ARRAYS = ("maps", "binary", "candidates")
+ARRAYS = ("maps", "binary", "candidates", "forward_fallback", "seed_score", "merged_clusters", "conflicts",
+          "num_clusters")
 
 
 def main(a: Path, b: Path) -> int:
@@ -24,7 +25,7 @@ def main(a: Path, b: Path) -> int:
             continue
         with np.load(a / "targets" / name) as x, np.load(b / "targets" / name) as y:
             for k in ARRAYS:
-                if not np.array_equal(x[k], y[k]):
+                if not np.array_equal(x[k], y[k], equal_nan=x[k].dtype.kind == "f"):
                     ok = False
                     diff = float(np.mean(x[k] != y[k]))
                     print(f"  DIFF {name} {k}: {diff:.2e} of the values differ")

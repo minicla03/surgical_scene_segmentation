@@ -6,7 +6,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from src.insid3.compose import compose_binary_probes, compose_by_score, compose_insid3, patch_scores_to_pixels
+from src.insid3.compose import (compose_binary_probes, compose_by_score, compose_insid3, conflict_stats,
+                                patch_scores_to_pixels)
 from src.insid3.probe import IGNORE, fit_probe, probe_logits, upsample, upsample_matrix
 from src.insid3.references import Frame, build_manifest
 from src.insid3.runner import (Cell, atomic_save_npz, binary_counts, build_cells, cell_queries,
@@ -49,6 +50,20 @@ def test_binary_probe_composition():
     p1 = torch.tensor([[0.9, 0.6, 0.2]])
     p2 = torch.tensor([[0.7, 0.8, 0.4]])
     assert compose_binary_probes({1: p1, 2: p2}, background=0).tolist() == [[1, 2, 0]]
+
+
+def test_conflict_stats():
+    # 4 pixels: p0 claimed by 1 and 2 (gt 1, 1 wins) / p1 by 1 and 2 (gt 2, 1 wins: lost)
+    #           p2 by 1 and 2 (gt 3: nobody right) / p3 by 1 only; p2 is not evaluated in the second call
+    c1 = torch.tensor([True, True, True, True])
+    c2 = torch.tensor([True, True, True, False])
+    cmap = torch.tensor([1, 1, 2, 1])
+    gt = torch.tensor([1, 2, 3, 1])
+    valid = torch.ones(4, dtype=torch.bool)
+    assert conflict_stats({1: c1, 2: c2}, cmap, gt, valid) == (3, 1, 1)
+    valid[2] = False
+    assert conflict_stats({1: c1, 2: c2}, cmap, gt, valid) == (2, 1, 1)
+    assert conflict_stats({}, cmap, gt, valid) == (0, 0, 0)
 
 
 # ---------------------------------------------------------------- probe

@@ -66,3 +66,28 @@ def compose_binary_probes(probs: dict[int, torch.Tensor], background: int) -> to
 def empty_map(size: tuple[int, int], background: int, device=None) -> torch.Tensor:
     """Class map of a cell with no queried class: every pixel is background."""
     return torch.full(tuple(size), int(background), dtype=torch.long, device=device)
+
+
+def conflict_stats(claims: dict[int, torch.Tensor], class_map: torch.Tensor, gt: torch.Tensor,
+                   valid: torch.Tensor) -> tuple[int, int, int]:
+    """How much the composition rule decides, on the evaluated pixels (``valid``).
+
+    Returns (conflict, won, lost):
+    - ``conflict``: pixels claimed by two or more classes;
+    - ``won``: conflict pixels where the composed class is the ground-truth class;
+    - ``lost``: conflict pixels where the ground-truth class was among the claimants but another class
+      won (errors that a better tie-break could fix). The rest of the conflict pixels have a
+      ground-truth class that no claimant matches.
+    """
+    if not claims:
+        return 0, 0, 0
+    count = torch.zeros(class_map.shape, dtype=torch.int32, device=class_map.device)
+    gt_claimed = torch.zeros(class_map.shape, dtype=torch.bool, device=class_map.device)
+    for c, claim in claims.items():
+        claim = claim.bool()
+        count += claim
+        gt_claimed |= claim & (gt == c)
+    conflict = (count >= 2) & valid
+    won = conflict & (class_map == gt)
+    lost = conflict & gt_claimed & (class_map != gt)
+    return int(conflict.sum()), int(won.sum()), int(lost.sum())

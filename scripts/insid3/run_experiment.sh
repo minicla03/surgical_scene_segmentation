@@ -7,7 +7,7 @@
 #SBATCH --mem=96G
 #SBATCH --time=24:00:00
 #SBATCH --signal=B:USR1@600
-#SBATCH --constraint="gpu_L40S_45G|gpu_A40_45G|gpu_RTXPro6000B_96G"  # >=45 GB: reference features stay on the GPU
+#SBATCH --constraint="gpu_L40S_45G"  # one GPU model for the whole campaign: INSID3 output depends on it (design doc 9.2)
 #SBATCH --output=/homes/cmininno/tesi/logs/insid3_run_%j.out
 #SBATCH --error=/homes/cmininno/tesi/logs/insid3_run_%j.err
 #

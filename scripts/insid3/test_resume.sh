@@ -6,7 +6,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=03:00:00
-#SBATCH --constraint="gpu_L40S_45G|gpu_A40_45G|gpu_RTXPro6000B_96G"
+#SBATCH --constraint="gpu_L40S_45G"  # one GPU model for the whole campaign: INSID3 output depends on it (design doc 9.2)
 #SBATCH --output=/homes/cmininno/tesi/logs/insid3_resume_test_%j.out
 #SBATCH --error=/homes/cmininno/tesi/logs/insid3_resume_test_%j.err
 #
@@ -25,7 +25,7 @@ export PYTHONUNBUFFERED=1
 cd /homes/cmininno/tesi/sss-insid3
 nvidia-smi -L
 ROOT=/work/tesi_cmininno/insid3/test_runs/$SLURM_JOB_ID
-ARGS="dataset=dsad split=official eval_split=val limit_targets=5 draws=2 n_list=[1,4] tag=resumetest"
+ARGS="dataset=dsad split=official eval_split=val limit_targets=5 draws=2 n_list=[1,4] tag=resumetest wandb.enabled=false"
 FAIL=0
 check() { if [ "$1" -ne "$2" ]; then echo "FAIL: $3 (exit $1, expected $2)"; FAIL=1; else echo "ok: $3"; fi; }
 
@@ -56,6 +56,13 @@ np.savez_compressed(sys.argv[1], **src)
 EOF
 $PY insid3_experiment.py $ARGS out_root=$ROOT/A > $ROOT/refuse.log 2>&1; CODE=$?
 grep -q "another configuration" $ROOT/refuse.log && [ $CODE -ne 0 ]; check $? 0 "foreign fingerprint refused"
+
+# W&B monitoring run (offline, nothing uploaded): stopped then resumed with the same run id
+export WANDB_DIR=$ROOT/wandb; mkdir -p $WANDB_DIR
+WARGS="dataset=dsad split=official eval_split=val limit_targets=3 draws=1 n_list=[1] tag=wandbtest wandb.mode=offline"
+$PY insid3_experiment.py $WARGS out_root=$ROOT/W stop_after=1; check $? 3 "W&B run stopped"
+$PY insid3_experiment.py $WARGS out_root=$ROOT/W; check $? 0 "W&B run resumed"
+ls -d $WANDB_DIR/wandb/offline-run-* 2>/dev/null
 
 echo; [ $FAIL -eq 0 ] && echo "RESUME TEST PASSED" || echo "RESUME TEST FAILED"
 exit $FAIL

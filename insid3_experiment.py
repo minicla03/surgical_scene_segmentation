@@ -8,6 +8,7 @@ Exit codes: 0 all targets done, 3 (EXIT_INCOMPLETE) stopped before the end (wall
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -27,7 +28,7 @@ from src.insid3 import fast as fast_mod  # noqa: E402
 from src.insid3.runner import (RUNNER_VERSION, Runner, StopFlag, build_cells, code_hash,  # noqa: E402
                                fingerprint_id, git_commit, sha256_file)
 
-NOT_IN_FINGERPRINT = ("stop_after", "out_root", "manifest_dir", "encode_batch")
+NOT_IN_FINGERPRINT = ("stop_after", "out_root", "manifest_dir", "encode_batch", "wandb")
 
 
 def benchmark_cfg(dataset: str):
@@ -76,6 +77,9 @@ def main() -> int:
         "split_kwargs": json.loads(json.dumps(split_kwargs, default=str)),
         "metric_size": metric_size, "excluded_classes": sorted(excluded),
         "torch": torch.__version__,
+        # the official INSID3 output changes with the GPU model (bf16/TF32 kernels; check_fast_equivalence on A40
+        # vs L40S, 2026-12-07): a run never mixes GPU models, a resume on another model gets a new directory
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
     }
     fp = fingerprint_id(fingerprint)
     name = f"{cfg.dataset}_{cfg.split}_{cfg.eval_split}" + (f"_{cfg.tag}" if cfg.tag else "")
@@ -94,21 +98,68 @@ def main() -> int:
                                           merge_threshold=float(i3.merge_threshold), mask_refiner="crf",
                                           crf_size=int(i3.crf_size))
     fast = fast_mod.FastINSID3(model)
+    logger = start_wandb(cfg, bcfg, name, fp, run_dir, fingerprint, len(targets))
     runner = Runner(fast=fast, dataset=dataset, dataset_name=cfg.dataset, manifest=manifest, cells=cells,
                     targets=targets, class_names=class_names, excluded=excluded, background=backgrounds[0],
                     metric_size=metric_size, run_dir=run_dir, fingerprint=fingerprint,
                     probe_cfg=OmegaConf.to_container(cfg.probe, resolve=True),
-                    log=lambda m: print(m, flush=True))
+                    log=lambda m: print(m, flush=True), on_target=progress_callback(logger))
     stop = StopFlag(stop_after=cfg.stop_after)
     runner.prepare_run_dir()
     t0 = time.perf_counter()
     runner.encode_references(batch_size=int(cfg.encode_batch))
-    print(f"[insid3] references encoded in {time.perf_counter() - t0:.0f}s, "
+    t_encode = time.perf_counter() - t0
+    print(f"[insid3] references encoded in {t_encode:.0f}s, "
           f"GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB", flush=True)
+    t0 = time.perf_counter()
     runner.fit_probes()
+    t_probes = time.perf_counter() - t0
+    if logger is not None:
+        probes = json.loads((run_dir / "probes_summary.json").read_text())
+        logger.log({"setup/reference_frames": len(runner.ref_pos), "setup/encode_s": t_encode,
+                    "setup/probe_fit_s": t_probes, "setup/probe_fits": probes["fits"],
+                    "setup/probes_not_converged": len(probes["not_converged"]),
+                    "setup/probe_max_iterations": probes["iterations_max"]}, commit=True)
     code = runner.run(stop)
     print(f"[insid3] exit {code}", flush=True)
+    if logger is not None:
+        import wandb  # noqa: PLC0415
+        wandb.run.summary.update({"exit_code": code, "status": {0: "done", 3: "incomplete", 4: "no_progress"}.get(code),
+                                  "gpu_peak_gib": torch.cuda.max_memory_allocated() / 2**30})
+        logger.finish()
     return code
+
+
+def start_wandb(cfg, bcfg, name, fp, run_dir, fingerprint, n_targets):
+    """Monitoring run of this runner job. Deterministic id: a resumed job continues the same run."""
+    if not cfg.wandb.enabled:
+        return None
+    from src.utils.wandb_logging import WandbLogger  # noqa: PLC0415
+    wcfg = bcfg.logging.wandb
+    run_id = re.sub(r"[^A-Za-z0-9_-]", "-", f"insid3-run-{name}-{fp}")
+    logger = WandbLogger(
+        enabled=True, project=wcfg.project, entity=wcfg.entity, name=f"insid3-run-{name}", mode=cfg.wandb.mode,
+        run_id=run_id, resume="allow", job_type="insid3_inference", group=f"insid3-{cfg.dataset}",
+        tags=["insid3", "insid3_inference", cfg.dataset, str(cfg.split), str(cfg.eval_split)],
+        config={"dataset": cfg.dataset, "fold": cfg.split, "eval_split": cfg.eval_split, "run_dir": str(run_dir),
+                "fingerprint_id": fp, "targets": n_targets, "fingerprint": fingerprint})
+    if not logger.is_active:
+        return None
+    import wandb  # noqa: PLC0415
+    wandb.define_metric("progress/targets_done")
+    for key in ("progress/*", "time/*"):
+        wandb.define_metric(key, step_metric="progress/targets_done")
+    return logger
+
+
+def progress_callback(logger):
+    if logger is None:
+        return None
+
+    def on_target(done: int, total: int, seconds: float) -> None:
+        logger.log({"progress/targets_done": done, "progress/fraction": done / total,
+                    "time/target_s": seconds}, commit=True)
+    return on_target
 
 
 if __name__ == "__main__":
