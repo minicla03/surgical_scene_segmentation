@@ -330,3 +330,57 @@ moment and continue without redoing work, losing results or mixing results of di
   duplicate. Cells already logged are skipped (marker file).
 - **Test.** A test kills the runner after a few targets (simulated signal) and resumes it. The final outputs must be
   byte-identical to an uninterrupted run. A changed configuration must be refused.
+
+### 9.2 Implementation notes (2026-12-07)
+
+What was built for steps 1-2 (`insid3_experiment.py`, `src/insid3/{runner,probe,compose}.py`,
+`configs/insid3/experiment.yaml`, `scripts/insid3/run_experiment.sh`), and where it departs from the plan above.
+
+- **Outputs per target (departure from step 1).** Storing every per-class binary mask would take about 30 MB per
+  target (about 600 masks at native size), i.e. tens of GB per fold. The runner instead stores:
+  - the composed class map of every (cell, method) at the benchmark's metric resolution. These are uint8 and
+    compressed, about 150 per target. They feed `MetricManager` in the evaluation step.
+  - the TP/FP/FN of the per-class binary predictions at native resolution (paper protocol), with -1 for classes
+    not queried in the cell (N/A).
+  - the number of INSID3 candidate patches per (cell, class), for the correct-empty analysis.
+
+  The protocol is unchanged; only what is written to disk differs. Methods: `insid3_bilinear`, `insid3_crf`,
+  `probe`.
+- **Metric grid.** Native for CholecSeg8k. For DSAD and SAR-RARP50: the native class map is resized with nearest,
+  the same operation the benchmark applies to the ground truth (tested against MONAI `Resize`). The paper protocol
+  is computed at native resolution, like the replication. Pixels of excluded classes and out-of-range labels are
+  left out of both, as in `MetricManager`.
+- **Composition details (8.2).** The score of a native pixel is the score of the 64x64 patch it falls in (nearest
+  mapping of the anisotropic 1024x1024 resize). Ties, including two classes with no score, go to the lowest class
+  id. Unclaimed pixels get the dataset's background class (index 0 in the three datasets; for CholecSeg8k this is
+  "Black Background").
+- **Per-class N/A.** At a given N, a class with fewer than N eligible frames has no N-shot set. It is N/A in that
+  cell for INSID3 and for the probe. The pool is never padded.
+- **Probe (8.3).**
+  - L2 = 1e-4 on the mean pixel cross-entropy (penalty 0.5·L2·||W||², bias not penalised).
+  - L-BFGS with strong-Wolfe line search; max 1000 iterations; gradient tolerance 1e-6; change tolerance 1e-10.
+    Fits that reach the cap are listed in `probes_summary.json`.
+  - The bilinear upsampling of the logits is written as two fixed matrices, identical to `F.interpolate`, so the
+    fit is reproducible on the GPU.
+  - Frame-budget probe labels: in each frame, classes below `min_area` (not given to INSID3 as references) and
+    excluded classes are ignored in the loss. Same information as INSID3.
+  - The multi-class probe outputs only the classes present in its labels.
+- **Fast path.** `predict` now downsamples each reference mask once (`downsample_ref_mask` + `predict_small`).
+  The official code computes the same downsampling twice, with the same input and size. The equivalence test was
+  rerun after this change.
+- **Resume (9.1).** Exit code 3 means stopped after at least one new target; the job resubmits itself, at most 5
+  times. A new exit code 4 means stopped before any new target; the job stops with an error. The fingerprint
+  covers:
+  - the config;
+  - the manifest hash;
+  - the INSID3 commit;
+  - hashes of the result-determining source files;
+  - the split arguments, metric size and torch version.
+
+  `stop_after`, the paths and the encode batch are left out. The GPU model is recorded per target file.
+  Campaign jobs ask for 45 GB GPUs (L40S, A40, RTX Pro 6000), because the debiased reference features
+  (16 MB each, float32) stay on the GPU.
+- **Test.** `scripts/insid3/test_resume.sh` covers three cases:
+  - a run stopped by `stop_after` and resumed, an uninterrupted run, and a run stopped by a real SIGUSR1 and
+    resumed, which must hold identical arrays;
+  - a run that meets a target file with a foreign fingerprint, which must refuse to continue.

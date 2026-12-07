@@ -1,0 +1,33 @@
+# INSID3 experiment runner (insid3_experiment.py). Design: docs/insid3_reference_extraction_design.md, 8-9.
+# Override from the CLI: python insid3_experiment.py dataset=dsad split=official eval_split=val
+dataset: cholec_seg8k
+split: fold0            # fold0..fold3 (CholecSeg8k) or official (DSAD, SAR-RARP50): manifest {dataset}_{split}.json
+eval_split: test        # test (campaign) or val (pilot, sensitivity check)
+manifest_dir: /work/tesi_cmininno/insid3/manifests
+out_root: /work/tesi_cmininno/insid3/runs
+
+protocols: [per_class, frame_budget]
+n_list: [1, 2, 4, 8, 16]
+draws: 5
+
+insid3:                 # frozen, paper defaults (design doc 8.6)
+  model_size: large
+  image_size: 1024
+  svd_components: 500
+  tau: 0.6
+  merge_threshold: 0.2
+  crf_size: 640
+
+probe:                  # design doc 8.3: fixed before any run, same everywhere
+  l2: 1.0e-4            # penalty 0.5 * l2 * ||W||^2 on the mean pixel cross-entropy
+  max_iter: 1000        # fits that reach it are flagged as not converged
+  tolerance_grad: 1.0e-6
+  tolerance_change: 1.0e-10
+
+seed: 0                 # torch seed (the pipeline is deterministic; kept for the record)
+encode_batch: 8         # reference encoding batch (the equivalence test used 8)
+
+# Testing / pilot only (part of the fingerprint, so they never mix with full runs)
+limit_targets: null     # first K targets by frame id
+stop_after: null        # simulate the walltime signal after K targets of this invocation
+tag: ""                 # free label, part of the run directory name

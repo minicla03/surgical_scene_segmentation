@@ -136,6 +136,24 @@ class FastINSID3:
         return torch.cat(out, dim=0)
 
     @torch.no_grad()
+    def encode_references_with_norm(self, images: torch.Tensor, batch_size: int = 8):
+        """(T, 3, S, S) -> (debiased, L2-normalised) features, each (T, C, h, w).
+
+        Same batches as ``encode_references``: the debiased output is identical to it. The
+        normalised (not debiased) features are the input of the linear-probe control.
+        """
+        deb, norm = [], []
+        for i in range(0, images.shape[0], batch_size):
+            fmaps_norm = self._encode(images[i:i + batch_size])
+            deb.append(self.model._debias_features(fmaps_norm)[0])
+            norm.append(fmaps_norm[0])
+        return torch.cat(deb, dim=0), torch.cat(norm, dim=0)
+
+    def downsample_ref_mask(self, mask: torch.Tensor, h: int, w: int) -> torch.Tensor:
+        """(S_img, S_img) bool reference mask -> (h, w) bool, the official ``downsample_mask``."""
+        return self.official["downsample_mask"](mask.unsqueeze(0).unsqueeze(0), h, w)
+
+    @torch.no_grad()
     def prepare_target(self, image: torch.Tensor, orig_size: tuple[int, int]) -> TargetState:
         fmaps_norm = self._encode(image)                     # (1, 1, C, h, w)
         _, _, c, h, w = fmaps_norm.shape
@@ -165,16 +183,27 @@ class FastINSID3:
     def predict(self, target: TargetState, refs_deb: torch.Tensor, ref_masks: torch.Tensor,
                 nn_idx: list[torch.Tensor]) -> Prediction:
         """One class. ``refs_deb`` (S, C, h, w), ``ref_masks`` (S, S_img, S_img) bool, ``nn_idx`` S maps."""
-        downsample_mask = self.official["downsample_mask"]
+        h, w = target.feat_deb.shape[-2:]
+        hs, ws = refs_deb.shape[-2:]
+        if (hs, ws) != (h, w):
+            raise ValueError("references and target must share the feature grid")
+        # predict_mask downsamples every reference mask twice, with the same input and size (the
+        # prototype at (h, w), the votes at (hs, ws)): computing it once is the same result.
+        small = [self.downsample_ref_mask(ref_masks[s], h, w) for s in range(refs_deb.shape[0])]
+        return self.predict_small(target, refs_deb, small, nn_idx)
+
+    @torch.no_grad()
+    def predict_small(self, target: TargetState, refs_deb: torch.Tensor, ref_small: list[torch.Tensor],
+                      nn_idx: list[torch.Tensor]) -> Prediction:
+        """``predict`` with the reference masks already downsampled (``downsample_ref_mask``)."""
         s_refs = refs_deb.shape[0]
         _, c, h, w = target.feat_deb.shape
-        ref_masks = ref_masks.unsqueeze(1)                 # (S, 1, H, W) as predict_mask
         feat_refs_deb = refs_deb.unsqueeze(0)              # (1, S, C, h, w)
 
         # Reference prototype (averaged across shots)
         ref_prototypes = []
         for s in range(s_refs):
-            mask_s = downsample_mask(ref_masks[s:s + 1], h, w)
+            mask_s = ref_small[s]
             fg = feat_refs_deb[0, s, :, mask_s]
             if fg.shape[1] > 0:
                 ref_prototypes.append(fg.mean(dim=1))
@@ -190,7 +219,7 @@ class FastINSID3:
             hs, ws = refs_deb.shape[-2:]
             best_idx = nn_idx[m]
             rows, cols = best_idx // ws, best_idx % ws
-            ref_mask_m = downsample_mask(ref_masks[m:m + 1], hs, ws).squeeze(0)
+            ref_mask_m = ref_small[m]
             votes += ref_mask_m[rows, cols].to(torch.int32)
         candidate_mask = forward_mask & (votes >= math.ceil(s_refs / 2))
 
