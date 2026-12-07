@@ -1,0 +1,10 @@
+# Reference-frame draws for the INSID3 experiments.
+# Design: docs/insid3_reference_extraction_design.md (sections 5 and 8). Override from the CLI:
+#   python scripts/insid3/extract_references.py draws=10 datasets=[dsad]
+datasets: [cholec_seg8k, dsad, sarrarp50]
+n_list: [1, 2, 4, 8, 16]      # N-shot sets are prefixes of one sequence of length max(n_list)
+draws: 5                      # R; increasing it never changes the draws already made
+base_seed: 42
+min_area: 0.0005              # 0.05% of the frame, about 2 patches of INSID3's 64x64 grid (decided 2026-12-07)
+out_dir: /work/tesi_cmininno/insid3/manifests
+counts_cache: /work/tesi_cmininno/insid3/cache   # per-frame class pixel counts, computed once per dataset
