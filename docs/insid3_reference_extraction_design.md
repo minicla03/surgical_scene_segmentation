@@ -303,3 +303,30 @@ Next components, in this order. Each one is tested before the next starts.
 5. **Validation pilot**: L2 sensitivity of the probe and a timing measurement of the runner on one split. The
    pilot fixes the walltime and job shape of the campaign.
 6. **Campaign**: 6 (dataset, split) jobs (CholecSeg8k folds 0-3, DSAD, SAR-RARP50), then evaluation and analysis.
+
+### 9.1 Resume after a GPU walltime (requested 2026-12-07)
+
+A job of the campaign can hit the GPU walltime (24 h on `all_usr_prod`). Every stage must be able to stop at any
+moment and continue without redoing work, losing results or mixing results of different configurations.
+
+- **Unit of progress = one target frame.** All cells of a target (protocols, N, draws, classes, INSID3 and probe)
+  are written to one file per target, **atomically**: written to a temporary file, then renamed. A killed job
+  leaves either a complete file or none, never a partial one.
+- **Fingerprint.** Every output file and the run directory carry a fingerprint of everything that determines the
+  results: manifest hash, INSID3 commit, hyperparameters, image size, refiner, probe settings, code version of this
+  repository. On resume, files with the same fingerprint are skipped. A different fingerprint makes the job **fail
+  loudly** instead of mixing outputs; a new configuration gets a new directory.
+- **Graceful stop.** The job asks Slurm for a warning before the walltime (`--signal=B:USR1@600`). On the signal it
+  finishes the current target, flushes, and exits with a dedicated "incomplete" code.
+- **Automatic resubmission.** On the "incomplete" code the job script resubmits itself with the same arguments.
+  A cap prevents endless loops: it resubmits only if the run made progress (more targets done than at the start),
+  and at most a fixed number of times (default 5). Otherwise it stops with an error to inspect.
+- **Manual resume.** Rerunning the same command on the same split continues from where it stopped (same behaviour
+  as `RESUME=1` for the training scripts).
+- **Probe fits.** These are deterministic (L-BFGS to convergence). The fitted weights are saved per split, so a
+  resumed job reloads them instead of refitting. This also keeps them for later inspection.
+- **Evaluation and W&B.** The evaluation of a cell runs only once all its target files exist. Each W&B run has a
+  deterministic id derived from the cell, so a resumed evaluation continues the same run instead of creating a
+  duplicate. Cells already logged are skipped (marker file).
+- **Test.** A test kills the runner after a few targets (simulated signal) and resumes it. The final outputs must be
+  byte-identical to an uninterrupted run. A changed configuration must be refused.
