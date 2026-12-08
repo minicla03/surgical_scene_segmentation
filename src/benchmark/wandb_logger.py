@@ -114,7 +114,7 @@ class BenchmarkWandbLogger:
             return
         try:
             artifact = self._wandb.Artifact(f"latency_benchmark_{sanitize_run_id(run_dir.name)}", type="benchmark")
-            for name in ("results.csv", "results.md", "results.json"):
+            for name in ("results.csv", "results.md", "results.json", "results_insid3.csv", "results_insid3.md"):
                 if (run_dir / name).is_file():
                     artifact.add_file(str(run_dir / name))
             self.run.log_artifact(artifact)

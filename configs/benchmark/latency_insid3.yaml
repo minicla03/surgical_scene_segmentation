@@ -1,0 +1,49 @@
+# Inference latency of INSID3 and of the linear-probe control (benchmark_insid3.py), batch 1.
+# Same output files and W&B run as benchmark_inference.py when given the same run_dir, so the
+# baselines and INSID3 end up in one table. Overridable from the CLI:
+#   python benchmark_insid3.py n_iters=50 n_list=[4] refiners=[bilinear]
+#
+# Unlike the baselines, INSID3's cost depends on the content (number of clusters of the target,
+# candidate patches), so real weights, real test frames and real references are used.
+
+dataset: cholec_seg8k
+split: fold0                  # manifest {dataset}_{split}.json and benchmark split
+eval_split: test              # frames are taken from this set
+manifest_dir: /work/tesi_cmininno/insid3/manifests
+experiment_config: configs/insid3/experiment.yaml   # insid3 (paper defaults) and probe sections reused from here
+
+draw: 0                       # one draw of the manifest: latency does not depend on which draw beyond the content
+protocols: [per_class, frame_budget]
+n_list: [1, 4, 16]
+refiners: [bilinear, crf]
+
+probe:
+  enabled: true
+  n: 4                        # its per-frame cost does not depend on N (the fit is setup): one N per protocol
+
+# Real test frames, loaded once into RAM (decoding not timed), spread evenly over the sorted test ids.
+n_frames: 100
+n_warmup: 10
+n_iters: 200                  # 2 passes over the frames
+
+# Before timing, every pipeline's label map is compared with Runner.process_target (accuracy code)
+# on the first check_frames frames; the run stops below check_min_identical identical pixels.
+check_frames: 3
+check_min_identical: 1.0
+
+encode_batch: 8               # reference encoding (setup, not per frame)
+seed: 0
+
+# The official code: bf16 autocast in the encoder, fp32 elsewhere; cudnn.benchmark off as in the
+# accuracy runs. Recorded only.
+precision: official-bf16-encoder
+
+output_dir: docs/benchmark
+run_dir: null                 # null = <output_dir>/latency_<timestamp>; same as benchmark_inference.py to share the table
+env_tag: insid3
+
+wandb:
+  enabled: true
+  project: null
+  mode: null
+  run_id: null                # null = run_dir name: shared with the baseline phases of the same job
