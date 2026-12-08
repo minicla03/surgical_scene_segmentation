@@ -199,6 +199,11 @@ Shared recipe (`configs/training/baseline/default.yaml`; each dataset file overr
 
 Choices not stated by the paper are to be declared. Launch: `training_script/baseline/submit_dejong_mask2former.sh`.
 
+**Precision exception (to declare).** Mask2Former R50 with the ImageNet backbone, 13 training classes, folds 1 and 3
+did not learn in FP16 (GradScaler overflow, loss stuck, then NaN in the Hungarian matching) and were retrained from
+scratch in FP32 (`train.precision=32`, run tag `cvA-fp32-in1k`). Folds 0 and 2 stay in FP16 (`cvA-in1k`). Results:
+[state_of_the_art.md](state_of_the_art.md), Tab. D.
+
 **Reproducibility.** Python, NumPy, PyTorch and data-loader workers are seeded; deterministic cuDNN algorithms are
 requested (with a warning, not an error, for operations that have no deterministic version).
 

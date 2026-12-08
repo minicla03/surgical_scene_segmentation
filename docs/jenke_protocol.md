@@ -58,6 +58,20 @@ Mean ± standard deviation over the 3 seeds (ddof = 1).
 | Mask2Former Swin-B (ImageNet backbone) | 1e-4 | best | 0.820 ± 0.021 | 0.786 ± 0.021 | 0.794 ± 0.024 | 0.759 ± 0.024 |
 | Mask2Former Swin-B (ImageNet backbone) | 1e-4 | last | 0.839 ± 0.006 | 0.807 ± 0.007 | 0.817 ± 0.006 | 0.782 ± 0.007 |
 
+### Checkpoint chosen on validation with the Jenke protocol
+
+Per seed, the weights (`best` or `last`) with the higher **validation** Dice (with bg, Jenke protocol); then the test
+values of those weights, mean ± SD over the 3 seeds. These are the values on the presentation slides. Test data are not
+used for the choice.
+
+| Model | LR | Weights chosen (seed 42 / 43 / 44) | Test Dice (with bg) |
+|---|---|---|---|
+| U-Net | 1e-4 | best / best / best | 0.601 ± 0.031 |
+| U-Mamba | 1e-3 | last / last / last | 0.630 ± 0.042 |
+| Mask2Former Swin-B (scratch) | 1e-4 | last / best / best | 0.752 ± 0.015 |
+| Mask2Former Swin-B (ADE20k) | 1e-4 | best / best / last | 0.840 ± 0.005 |
+| Mask2Former Swin-B (ImageNet backbone) | 1e-4 | last / last / last | 0.839 ± 0.006 |
+
 ## 4. Reading the numbers
 
 - Jenke scores are much higher than our `dice_acc` for the same weights (e.g. U-Net seed 42, best: 0.579 vs 0.436),
