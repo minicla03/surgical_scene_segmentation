@@ -207,7 +207,8 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
         "frames": pd.DataFrame(rows_frame),
     }
     diag_df, conf_df = tables["diagnostics"], tables["conflicts"]
-    valid_pixels = {f: int(v) for f, v in _valid_pixels(gts, excluded, metric_size, k)}
+    # the runner counts conflicts at native resolution (conflict_stats on the native maps): same grid here
+    valid_pixels = {f: int(v) for f, v in _valid_pixels(gts, excluded, k)}
 
     results = []
     for cell in cells:
@@ -240,10 +241,9 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
     return results, tables
 
 
-def _valid_pixels(gts, excluded, metric_size, k):
-    from src.insid3.runner import to_metric_resolution  # noqa: PLC0415
+def _valid_pixels(gts, excluded, k):
+    """Evaluated pixels per frame at NATIVE resolution, the grid of the runner's conflict counts."""
     for f, g in gts.items():
-        g = to_metric_resolution(g, metric_size)
         valid = (g >= 0) & (g < k)
         for c in excluded:
             valid &= g != c
