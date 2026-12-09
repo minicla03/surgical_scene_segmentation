@@ -74,3 +74,11 @@ def test_selection_and_cross_validation():
     assert held[2]["selected"] == {"tau": 0.6, "s_frac": 0.0, "alpha": 0.2}
     assert np.isclose(held[2]["held_out_miou"], 80.0)
     assert np.isclose(sel["cv_miou"], 80.0)
+
+
+def test_extended_grid_contains_the_first_grid_and_the_paper_cell():
+    v1, ext = C.GRIDS["v1"], C.GRIDS["ext"]
+    assert set(v1.taus) <= set(ext.taus) and set(v1.alphas) <= set(ext.alphas) and v1.s_fracs == ext.s_fracs
+    assert min(ext.alphas) == 0.0 and max(ext.taus) == 0.95
+    ti, si, ai = C.paper_cell(ext)
+    assert (ext.taus[ti], ext.alphas[ai], ext.ranks(1024)[si]) == (0.6, 0.2, 500)

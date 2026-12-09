@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=insid3-calib
+#SBATCH --job-name=insid3-calib-coco-trn
 #SBATCH --partition=boost_usr_prod
 #SBATCH --account=tesi_cmininno
 #SBATCH --gres=gpu:1
@@ -45,7 +45,7 @@ if [ $CODE -eq 3 ]; then
         echo "ERROR: still incomplete after $MAX_RESUBMIT resubmissions: not resubmitting"; exit 1
     fi
     NEXT=$((RESUBMIT_COUNT + 1))
-    sbatch --export=ALL,RESUBMIT_COUNT=$NEXT,MAX_RESUBMIT=$MAX_RESUBMIT "$REPO/scripts/insid3/calibrate.sh" "$@"
+    sbatch --job-name="$SLURM_JOB_NAME" --export=ALL,RESUBMIT_COUNT=$NEXT,MAX_RESUBMIT=$MAX_RESUBMIT "$REPO/scripts/insid3/calibrate.sh" "$@"
     echo "resubmitted ($NEXT/$MAX_RESUBMIT)"; exit 0
 fi
 if [ $CODE -eq 4 ]; then echo "ERROR: stopped without progress: inspect before resuming"; exit 1; fi

@@ -6,6 +6,7 @@ skipped). Exit codes as the runner: 0 done, 3 stopped (SIGUSR1) after progress, 
     python insid3_calibrate.py encoder=dinov3_l
     python insid3_calibrate.py encoder=dinov3_l limit=40 check_official=20 tag=pilot   # pilot
     python insid3_calibrate.py encoder=dinov3_l select_only=true                          # selection
+    python insid3_calibrate.py encoder=dinov3_l grid=v1                                   # first grid (2026-12-08)
 """
 from __future__ import annotations
 
@@ -40,8 +41,9 @@ DEFAULTS = {
     "stop_after": None,                           # chunks, tests only
     "tag": "",
     "select_only": False,
+    "grid": "ext",                                # C.GRIDS; the grid itself is in the fingerprint
 }
-NOT_IN_FINGERPRINT = ("out_root", "chunk", "stop_after", "check_official", "select_only")
+NOT_IN_FINGERPRINT = ("out_root", "chunk", "stop_after", "check_official", "select_only", "grid")
 CODE_FILES = ("src/insid3/calibration.py", "src/insid3/encoders.py", "src/insid3/fast.py")
 
 
@@ -101,7 +103,7 @@ def gather(run_dir: Path, n_episodes: int, chunk: int):
 def main() -> int:
     cfg = OmegaConf.merge(OmegaConf.create(DEFAULTS), OmegaConf.from_cli(sys.argv[1:]))
     spec = E.ENCODERS[cfg.encoder]
-    grid = C.Grid()
+    grid = C.GRIDS[cfg.grid]
     ep_path = episodes_file(cfg)
     eps_all = json.loads(ep_path.read_text())
     episodes = eps_all["episodes"][: cfg.limit] if cfg.limit else eps_all["episodes"]

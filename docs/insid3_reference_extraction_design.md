@@ -506,6 +506,42 @@ Code: `src/insid3/calibration.py`, `insid3_calibrate.py`, `scripts/insid3/calibr
   So s = 500 removes the whole positional energy plus ~25 directions that are noise, which change from one
   SVD to the next. Within one process the basis is computed once and every target sees the same one.
 
+### 10.2.2 First results, extended grid and COCO-20i benchmark (2026-12-09)
+
+**Grid v1 (jobs 251914-251921), COCO-20i train, 3000 episodes.** Best cell, pooled mIoU, cross-validated
+estimate and the mIoU of the paper cell (tau 0.6, s = 0.49 C, alpha 0.2) measured by us on the same episodes:
+
+| Encoder | tau | s | alpha | mIoU | CV | paper cell |
+|---|---|---|---|---|---|---|
+| DINOv3-S | 0.7 | 188 | 0.2 | 46.93 | 46.27 | 43.35 |
+| DINOv3-B | 0.7 | 375 | 0.2 | 54.86 | 54.25 | 51.79 |
+| DINOv3-L | 0.6 | 614 | 0.2 | 57.19 | 56.71 | 57.14 |
+| SurgeNetXL-S | 0.7 | 0 | 0.05 | 15.54 | 15.28 | 14.05 |
+| SurgeNetXL-B | 0.9 | 0 | 0.05 | 14.96 | 14.56 | 11.46 |
+| SurgeNetXL-L | 0.7 | 205 | 0.05 | 15.32 | 15.21 | 13.29 |
+| LemonFM s3 | 0.9 | 307 | 0.05 | 11.06 | 11.03 | 11.01 |
+| LemonFM s4 | 0.5 | 205 | 0.05 | 14.29 | 14.27 | 8.10 |
+
+- DINOv3-L recovers the paper's values (top five cells: tau 0.6, alpha 0.2, s from 0.2 C to 0.6 C).
+- Predicting the whole image gives 11.06 on these episodes (job 251968). LemonFM stage 3 is exactly that:
+  2-3 clusters per image, masks covering 99.9 % of it. The surgical encoders are near this floor on COCO,
+  with alpha at the lower edge of the grid and s flat (0.1-0.3 points between s = 0 and 0.49 C).
+- The paper's C.2 runs the same experiment (other backbones, *"without any algorithmic changes"*,
+  hyperparameters tuned per backbone, mIoU on COCO-20i: DINOv3 57.6, PE 48.4, DINOv2 45.1, Franca 39.2,
+  SD 2.1 33.2) and reads it through two properties: cross-image semantic correspondence and dense
+  intra-image structure. Hence no change to the method for LemonFM stage 3 (it is reported as failing).
+
+**Grid ext** (`C.GRIDS["ext"]`, now the default): v1 plus tau 0.95 and alpha {0, 0.01, 0.02, 0.03}; rerun for
+all eight encoders so that one grid serves the whole table (jobs 253503-253510).
+
+**COCO-20i benchmark (Tab. 8 protocol)**: `insid3_coco_eval.py`, `scripts/insid3/coco_eval.sh`, module
+`src/insid3/coco_benchmark.py`. The val split, 4 folds x 1000 episodes drawn exactly as the official
+evaluation (seed 0, `np.random` calls of `DatasetCOCO.load_frame`; equal names checked in
+`test_insid3_coco_benchmark`), `AverageMeter` per fold, mean over folds, TF32 on as in
+`inference_segmentation.py`. Two configurations per encoder on the same episodes: the calibrated cell
+(grid ext) and the paper cell. Sanity: DINOv3-L with the paper cell must give about 57.6 (job 253511);
+the encoders: jobs 253512-253519, each after its calibration.
+
 ### 10.3 Encoder set (decided)
 
 | Encoder | Architecture | Weights | Why |

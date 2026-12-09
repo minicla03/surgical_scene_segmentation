@@ -13,7 +13,10 @@ number of episodes or how the folds are formed; the choices below are ours (deci
   same episode list is used for every encoder.
 - Grid: tau in {0.4, ..., 0.9} and s in [0, 1024] for DINOv3-L, the ranges of the paper's Fig. 7;
   s is a fraction of the basis columns (the channels, see ``Grid.ranks``) so that it applies to every encoder (0.488 x 1024 = 500, the
-  paper's value); alpha in {0.05, ..., 0.4} (not in the paper).
+  paper's value); alpha in {0.05, ..., 0.4} (not in the paper). This is grid ``v1``. Grid ``ext``
+  (2026-12-09) adds tau 0.95 and alpha {0, 0.01, 0.02, 0.03}: in ``v1`` the surgical encoders chose
+  alpha 0.05, the edge of the grid. alpha 0 is a natural lower bound: a cluster without candidate
+  patches has area weight 0, so ``combined > 0`` keeps the matched clusters with positive score.
 - Metric: the paper's few-shot mIoU (``utils.metrics.AverageMeter``): foreground intersection and
   union accumulated per class, IoU per class, mean over classes, on masks at 1024 x 1024 (the
   official evaluation builds the model with ``resize_to_orig_size=False``), bilinear upsampling
@@ -61,6 +64,13 @@ class Grid:
 
     def describe(self) -> dict:
         return {"taus": list(self.taus), "s_fracs": list(self.s_fracs), "alphas": list(self.alphas)}
+
+
+GRIDS = {
+    "v1": Grid(),
+    "ext": Grid(taus=(0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95),
+                alphas=(0.0, 0.01, 0.02, 0.03, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4)),
+}
 
 
 # ------------------------------------------------------------------------------- episodes
