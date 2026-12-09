@@ -267,13 +267,23 @@ def select_frames(target_ids: Sequence[str], n: int) -> list[int]:
     return sorted({int(round(x)) for x in np.linspace(0, len(target_ids) - 1, n)})
 
 
-def label(cell: Cell, method: str) -> str:
+ENCODER_LABELS = {"dinov3_s": "DINOv3-S", "dinov3_b": "DINOv3-B", "dinov3_l": "DINOv3-L",
+                  "surgenetxl_s": "SurgeNetXL-S", "surgenetxl_b": "SurgeNetXL-B", "surgenetxl_l": "SurgeNetXL-L",
+                  "lemonfm_s3": "LemonFM stage 3", "lemonfm_s4": "LemonFM stage 4"}
+
+
+def label(cell: Cell, method: str, encoder: str | None = None) -> str:
+    """Row label; ``encoder`` None = the official DINOv3-L build (labels of job 251840)."""
+    enc = "DINOv3-L" if encoder is None else ENCODER_LABELS.get(encoder, encoder)
+    if encoder is not None:
+        enc += " (study build)" if encoder == "dinov3_l" else ""
     proto = {"per_class": "per-class", "frame_budget": "frame-budget"}[cell.protocol]
     if method == "probe":
-        return f"Linear probe DINOv3-L {proto} (N={cell.n})"
+        return f"Linear probe {enc} {proto} (N={cell.n})"
     refiner = method.removeprefix("insid3_")
-    return f"INSID3 DINOv3-L {proto} N={cell.n} {refiner}"
+    return f"INSID3 {enc} {proto} N={cell.n} {refiner}"
 
 
-def model_key(cell: Cell, method: str) -> str:
-    return f"{method}_{cell.protocol}_n{cell.n}_d{cell.draw}"
+def model_key(cell: Cell, method: str, encoder: str | None = None) -> str:
+    key = f"{method}_{cell.protocol}_n{cell.n}_d{cell.draw}"
+    return key if encoder is None else f"{encoder}_{key}"

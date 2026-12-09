@@ -31,6 +31,19 @@ n_iters: 200                  # 2 passes over the frames
 check_frames: 3
 check_min_identical: 1.0
 
+# Encoder study (design doc 10): list of src/insid3/encoders.py names, timed one after the other in
+# the same process; null = the official DINOv3-L build only (main campaign). Example:
+#   encoders=[dinov3_l,dinov3_s,dinov3_b,surgenetxl_s,surgenetxl_b,surgenetxl_l,lemonfm_s3,lemonfm_s4]
+encoders: null
+# Hyperparameters of the study encoders: paper defaults, s as a fraction of the positional-basis columns
+# (min(channels, patches)), as in the calibration grid (500/1024 = the paper's s for DINOv3-L). The latency
+# hardly depends on them: the debiasing projection is a full C x C matrix whatever s, sklearn builds the
+# whole dendrogram whatever tau, alpha only thresholds scores; tau changes the number of clusters (small loops).
+encoder_hparams:
+  tau: 0.6
+  alpha: 0.2
+  s_frac: 0.48828125
+
 encode_batch: 8               # reference encoding (setup, not per frame)
 seed: 0
 

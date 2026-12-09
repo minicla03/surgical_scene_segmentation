@@ -71,3 +71,13 @@ def test_labels_and_keys_unique():
     keys = {model_key(c, m) for c in cells for m in methods}
     labels = {label(c, m) for c in cells for m in methods}
     assert len(keys) == len(labels) == len(cells) * len(methods)
+
+
+def test_encoder_rows_do_not_collide_with_official_rows():
+    cell = Cell("per_class", 0, 4)
+    official = model_key(cell, "insid3_bilinear")
+    assert official == "insid3_bilinear_per_class_n4_d0"          # keys of job 251840 unchanged
+    assert label(cell, "insid3_bilinear") == "INSID3 DINOv3-L per-class N=4 bilinear"
+    study = {model_key(cell, "insid3_bilinear", e) for e in ("dinov3_l", "dinov3_s", "lemonfm_s4")}
+    assert official not in study and len(study) == 3
+    assert label(cell, "insid3_bilinear", "dinov3_l") != label(cell, "insid3_bilinear")
