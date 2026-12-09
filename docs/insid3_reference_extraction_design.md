@@ -417,3 +417,200 @@ What was built for steps 1-2 (`insid3_experiment.py`, `src/insid3/{runner,probe,
     mixing results.
   - The hardware sensitivity is declared as a limitation of the numbers, and it bounds the precision of
     comparisons with the paper.
+
+## 10. Encoder study: embedding analysis and calibration (decided 2026-12-07)
+
+Discussed with the user on 2026-12-07. The main campaign (sections 8-9) is unchanged: DINOv3-L with the paper's
+defaults. This section adds a second, parallel study: how much the frozen encoder matters, measured first on the
+embeddings alone and then through INSID3.
+
+### 10.1 What the paper says about the hyperparameters
+
+Read in the arXiv HTML of the paper (2603.28480):
+
+- Sec. 4: *"We adopt the Large version of the DINOv3 encoder."* τ = 0.6, α = 0.2; Sec. 4.3: s = 500.
+- App. B: *"All hyperparameters are selected once on the COCO-20i training split using a k-fold cross-validation
+  procedure, and are kept fixed across all datasets, domains, and tasks [...]. No dataset-specific or task-specific
+  tuning is performed."* The same holds for 5-shot (App. C.1).
+- App. C.2, Tab. 8, the only exception: with other backbones (DINOv2, Franca, Perception Encoder, SD 2.1) *"We apply
+  INSID3 without any algorithmic changes, and tune hyperparameters for each backbone"*, on COCO-20i.
+- DINOv3 S/B are compared only on keypoint correspondence (Tab. 2), not on segmentation.
+
+Consequence in the code: the debiasing basis is `U[:, :s]` (`INSID3/models/insid3.py`, `_build_positional_basis`).
+With s = 500, ViT-S (384 channels) loses its whole feature space and ViT-B (768) loses two thirds. s must be set per
+encoder.
+
+### 10.2 Hyperparameter policy
+
+- **Main campaign:** τ = 0.6, α = 0.2, s = 500, fixed on all datasets, as in the paper.
+- **Encoder comparison:** one calibration per encoder, done once and never per dataset, as in Tab. 8.
+  Source: COCO-20i train with k-fold CV, as the authors did (confirmed by the user 2026-12-07).
+- A calibration on the surgical validation sets is allowed only as a labelled secondary analysis
+  ("gain from domain adaptation"), never as a headline result.
+
+### 10.2.1 Calibration protocol (implemented 2026-12-08)
+
+Code: `src/insid3/calibration.py`, `insid3_calibrate.py`, `scripts/insid3/calibrate.sh`. Results under
+`/work/tesi_cmininno/insid3/calibration/<encoder>/<fingerprint>/selection.json`.
+
+**From the paper:**
+
+- App. B: *"selected once on the COCO-20i training split using a k-fold cross-validation procedure (with
+  k=3)"*.
+- Fig. 7 axes: s from 0 to 1024 and τ from 0.4 to 0.9 (DINOv3-L).
+- 1-shot.
+- Masks at 1024 × 1024 (`resize_to_orig_size=False` in the official evaluation).
+- mIoU as `utils.metrics.AverageMeter`.
+
+**Our choices (not in the paper or the repository):**
+
+- **Pool:** the `trn` split files of COCO-20i, all 80 classes, train2014 images.
+- **Folds:** the 80 classes shuffled with a fixed seed and cut into 3 class-disjoint folds.
+- **Episodes:** 1000 per fold, 3000 per encoder. Sampled like `DatasetCOCO.load_frame`. The same list for
+  every encoder (`episodes_k3_n1000_seed0.json`).
+- **Grid:**
+  - τ ∈ {0.4, 0.5, 0.6, 0.7, 0.8, 0.9};
+  - s as a fraction of the positional basis columns, f ∈ {0, 0.2, 0.4, 500/1024, 0.6, 0.8}. The columns
+    are the channels for every encoder except LemonFM stage 4 (1536 channels, 1024 patches);
+  - α ∈ {0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4};
+  - 252 cells. The paper's defaults are one of them.
+- **Refinement:** bilinear upsampling, no CRF.
+- **Selection:** the best cell over the 3 folds pooled. The cross-validated estimate picks the cell on two
+  folds and scores it on the third.
+
+**Implementation: the official algorithm, reused.**
+
+- The official `INSID3` object is built around the encoder (`encoders.DenseHub`).
+- The positional basis comes from the official `_build_positional_basis`, with all its columns, and is
+  sliced per s.
+- The agglomerative tree is built once per episode and cut at every τ with sklearn's own `_hc_cut`. The
+  labels are identical to `agglomerative_clustering` (test).
+- The mask for every α is `combined > α`.
+
+**Checks.**
+
+- 16 CPU tests.
+- Pilot (job 251862, DINOv3-L, L40S): the paper cell equals the official `predict_mask` on 20/20
+  episodes (identical intersection and union). About 1.3 s per episode for the whole grid.
+- Encoder check (job 251844):
+  - our DINOv3-L features are bit-identical to INSID3's;
+  - all 8 encoders load strictly;
+  - 3-4% of high-norm patches in LemonFM stage 4 only.
+- The rank-500 positional subspace is not numerically determined, in the official code too
+  (job 251913, DINOv3-L, constant 1024 image):
+  - the official `_build_positional_basis` called twice in the same process gives projectors that differ
+    by 0.071, as much as ours;
+  - the singular values around 500 are ~8e-5 of the largest, and the gap at 500 is 3e-7;
+  - the numerical rank at 1e-4 is 476; the first 500 directions hold 99.99999% of the energy.
+
+  So s = 500 removes the whole positional energy plus ~25 directions that are noise, which change from one
+  SVD to the next. Within one process the basis is computed once and every target sees the same one.
+
+### 10.3 Encoder set (decided)
+
+| Encoder | Architecture | Weights | Why |
+|---|---|---|---|
+| DINOv3 S, B, L (LVD-1689M) | ViT/16 | Meta | Reference; scale axis |
+| SurgeNetXL-DINOv3 S, B, L | ViT/16, trained at 336 | HF `rlpddejong/SurgeNetXL_DINOv1-v3`, CC-BY-NC-4.0 | Same backbone family, surgical data (de Jong et al., MIDL 2026); recipe differs, see below |
+| LemonFM | torchvision ConvNeXt-L, DINO teacher | HF `visurg/LemonFM`, Apache-2.0 | Suggested by the supervisor; YouTube-only pretraining |
+
+Seven encoders in total. DINOv3 and SurgeNetXL-DINOv3 form a 2 x 3 grid (pretraining x size).
+
+**The two DINOv3 families differ in more than the data** (checked 2026-12-07 on the ViT-S checkpoint and on
+`dinov3_configs/config_dinov3_vits.yaml` of the SurgeNetDINO repository):
+
+| | Meta DINOv3 S/B/L | SurgeNetXL-DINOv3 S/B/L |
+|---|---|---|
+| Data | LVD-1689M | SurgeNetXL, 4.7M frames |
+| Recipe | distilled from the 7B teacher, Gram anchoring, high-resolution adaptation | trained from scratch (`WEIGHTS: ''`), 50 epochs, the public im1k recipe; distillation and `hrft` disabled |
+| Register tokens | 4 (`storage_tokens`) | 0 (`n_storage_tokens: 0`, no `storage_tokens` in the checkpoint) |
+| Training resolution | high-resolution adaptation | global crops 336 |
+
+The comparison therefore reads "off-the-shelf DINOv3 against a DINOv3-style model trained on surgical data", not
+"same model, other data". A gap cannot be attributed to the data alone. Gram anchoring and registers are exactly
+what keeps DINOv3 patch features clean, so metrics B and C (10.5) are expected to show the difference; a check on
+high-norm outlier patches is added for this reason.
+
+**Loading.** Build the DINOv3 hub model with `n_storage_tokens=0` and rename `blocks.*.gamma_1` / `gamma_2` to
+`ls1.gamma` / `ls2.gamma`; then load with `strict=True`. The authors' loader (`load_models.py`) builds the timm
+`*_dinov3.lvd1689m` model, which has 4 register tokens, with `strict=False`: the registers stay randomly
+initialised. Do not reuse it.
+
+- **LemonFM dense features** come from `net.features`, not from the classifier head. Two levels are evaluated:
+  the last stage (stride 32, 1536 channels) and stage 3 (stride 16, 768 channels, the same grid as ViT/16).
+- The official LemonFM loader must be rewritten, not copied: `nn` is not imported and the image is not normalised.
+
+**Dropped, with reasons:**
+
+- Generic encoders (DINOv2, CLIP, SigLIP, RADIO...): already compared by the paper (Tab. 8). Cited, not rerun.
+- **EndoViT**: MAE ViT-B. Its pretraining (Endo700k) contains DSAD and Cholec80. The segmentation checkpoint
+  excludes only Cholec80 videos 12, 17, 27 and 52. It also changes method, size and data at once.
+- **EndoDINO**: no public weights.
+- **ZEN / MIS-DINOv2**: no public weights found.
+- **SurgeNet CaFormer**: small hierarchical models. Only the RAMIE and RARP subsets are free of overlap.
+
+### 10.4 Pretraining overlap with our datasets
+
+SurgeNetXL contains 76 of the 80 Cholec80 videos, which are the source of CholecSeg8k, and all 32 DSAD videos.
+SAR-RARP50 is not in its list; the YouTube part cannot be ruled out but is unlikely. The overlap is unlabelled,
+but the encoder has seen the target images.
+
+- **SAR-RARP50:** clean comparison for every encoder.
+- **CholecSeg8k, DSAD:** SurgeNetXL-DINOv3 results are reported with the flag "target images seen without labels
+  during pretraining" and read as an optimistic bound.
+- **LemonFM:** YouTube-only pretraining, the clean surgical control on all three datasets (not checked video by
+  video).
+
+### 10.5 Embedding analysis (decided)
+
+Training-free, on features extracted once per encoder and cached in fp16.
+
+**Data.**
+
+- Targets: the validation split only. For CholecSeg8k this is one fold, fold 1 (validation video18, video24).
+  For DSAD and SAR-RARP50, the validation split used by the baselines.
+- References: from train, always from other procedures than the target.
+- N = 1 and 4, R = 5 draws, from the manifests of section 5.
+- Test is never touched.
+
+**Patch labels.** The ground-truth mask is brought to the patch grid by majority vote. Patches whose majority
+class covers less than about 0.5 of the patch are left out of the separability metrics.
+
+**Features.** L2-normalised, with and without debiasing. s scales with the number of channels. Metrics are
+reported both on the patch grid and at pixel resolution after upsampling.
+
+Each metric family matches one INSID3 stage:
+
+- **A. Cross-image matching** (candidate localisation, aggregation):
+  - AUROC of the cosine similarity between a class prototype (mean of the reference features in the mask) and
+    target patches, one class against the rest, averaged over classes. No threshold involved.
+  - kNN label transfer from reference patches to target patches, scored as mIoU. This is the proxy closest to the
+    final result.
+- **B. Within-image grouping** (clustering): oracle cluster mIoU. INSID3's agglomerative clustering is run over a
+  grid of τ, each cluster gets its majority ground-truth class, and the number of clusters is reported too.
+- **C. Positional bias** (debiasing):
+  - R² of a regression of the features on the patch coordinates;
+  - the change in metric A with and without debiasing.
+- **D. Resolution ceiling:** mIoU of the ground truth brought down to the patch grid and back up to full
+  resolution.
+
+**Controls and statistics.**
+
+- Lower bound: a randomly initialised ViT.
+- High-norm outlier patches (artifact tokens), per encoder: relevant for the models without registers.
+- Per-class breakdown, so that small and thin classes are not hidden by the mean.
+- Bootstrap confidence intervals over procedures, not frames.
+- **Proxy validation:** rank correlation between metrics A and B and the full INSID3 mIoU, on the validation set,
+  across the encoders.
+
+The same cached features serve the calibration of 10.2: the τ curve of metric B and the similarity distributions of
+metric A narrow the grid that the full INSID3 search on validation then explores.
+
+### 10.6 Open points
+
+- ~~Input resolution~~ decided 2026-12-07: the paper's 1024 for every encoder (64 x 64 grid for ViT/16 and
+  LemonFM stage 3), plus a sensitivity check at 336 for SurgeNetXL-DINOv3 on validation (trained at 336).
+- ~~Data and weights~~ in place 2026-12-07: COCO-20i in `/work/tesi_cmininno/insid3_data/COCO2014/` (82,783 train
+  and 40,504 val images, masks, splits `trn/` and `val/`); DINOv3 S/B in `/work/tesi_cmininno/pretrained/dinov3/`
+  (symlinked in `INSID3/pretrain/`); SurgeNetXL-DINOv3 S/B/L and LemonFM in `/work/tesi_cmininno/pretrained/`.
+  The INSID3 COCO loader reads only the `val` split: the calibration needs `trn`.
