@@ -64,7 +64,8 @@ def main() -> int:
     layout = json.loads((run_dir / "layout.json").read_text())
     cfg = fingerprint["config"]
     fp = layout["fingerprint_id"]
-    name = f"{cfg['dataset']}_{cfg['split']}_{cfg['eval_split']}" + (f"_{cfg['tag']}" if cfg.get("tag") else "")
+    name = (f"{cfg['dataset']}_{cfg['split']}_{cfg['eval_split']}" + (f"_{cfg['encoder']}" if cfg.get("encoder") else "")
+            + (f"_{cfg['tag']}" if cfg.get("tag") else ""))
     manifest_path = args.manifest_dir / f"{cfg['dataset']}_{cfg['split']}.json"
     import hashlib  # noqa: PLC0415
     if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != fingerprint["manifest_sha256"]:
@@ -195,6 +196,11 @@ def split_kind(eval_split: str) -> str:
     return "test" if eval_split == "test" else "val"
 
 
+def fingerprint_encoder(run_dir: Path) -> dict:
+    """Encoder block of the run's fingerprint (encoder study runs only)."""
+    return json.loads((run_dir / "fingerprint.json").read_text())["encoder"]
+
+
 def aggregated_run_id(name: str, kind: str, protocol: str, fp: str) -> str:
     raw = f"insid3-{kind}-{name}-{protocol}-{fp[:8]}"
     return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in raw)
@@ -242,16 +248,22 @@ def log_wandb_aggregated(*, results, tables, layout, cfg, fp, name, run_dir, bcf
         ns = sorted({parse_cell(c)[2] for c in cells})
         draws = sorted({parse_cell(c)[1] for c in cells})
         fold = cfg["split"]
+        enc = cfg.get("encoder")            # encoder study (design doc 11); None for the DINOv3-L campaign
+        enc_tags = []
+        if enc:
+            optimistic = cfg["dataset"] in fingerprint_encoder(run_dir)["config"]["optimistic_on"]
+            enc_tags = ["encoder_study", f"encoder_{enc}"] + (["optimistic"] if optimistic else [])
         run = wandb.init(project=wcfg.project, entity=wcfg.entity, id=run_id, resume="allow",
                          name=f"insid3-{kind}-{name}-{protocol}", job_type=f"insid3_{kind}",
-                         group=f"insid3-{cfg['dataset']}-{kind}", mode=mode or wcfg.mode,
+                         group=f"insid3-{cfg['dataset']}-{kind}" + ("-encoders" if enc else ""),
+                         mode=mode or wcfg.mode,
                          tags=["insid3_study", f"insid3_{kind}", cfg["dataset"], fold, protocol]
-                         + ([cfg["tag"]] if cfg.get("tag") else []),
+                         + ([cfg["tag"]] if cfg.get("tag") else []) + enc_tags,
                          config={"dataset": cfg["dataset"], "fold": fold, "eval_split": cfg["eval_split"],
                                  "tag": cfg.get("tag") or None,
                                  "protocol": protocol, "methods": [TEST_LABELS[m] for m in methods],
                                  "n_values": ns, "draws": draws, "seed": manifest["config"]["base_seed"],
-                                 "encoder": ENCODER, "manifest_sha256": hashlib_sha(manifest_path),
+                                 "encoder": enc or ENCODER, "manifest_sha256": hashlib_sha(manifest_path),
                                  "fingerprint_id": fp, "run_dir": str(run_dir), "insid3": cfg["insid3"],
                                  "probe": cfg["probe"], "min_area": manifest["config"]["min_area"]})
         art = wandb.Artifact(f"insid3-manifest-{cfg['dataset']}_{fold}", type="insid3-manifest")

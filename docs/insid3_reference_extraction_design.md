@@ -506,6 +506,24 @@ Code: `src/insid3/calibration.py`, `insid3_calibrate.py`, `scripts/insid3/calibr
   So s = 500 removes the whole positional energy plus ~25 directions that are noise, which change from one
   SVD to the next. Within one process the basis is computed once and every target sees the same one.
 
+  **Correction (2026-12-13).** The difference between the two official bases is not SVD noise. The official
+  constructor builds the basis with the hub model still in train mode, where the Meta DINOv3 models rescale the
+  RoPE coordinates at random (`pos_embed_rope_rescale_coords=2`); the second call came after `.eval()`.
+  Evidence (DSAD test, L40S):
+  - the official model gives identical bases for the same seed and the same mode, different ones across seeds
+    and modes (job 258505);
+  - two more official runs of the whole test set equal the campaign run on all 365 targets (jobs 257908, 257910);
+  - our encoder path, which built the basis in eval mode, gave other masks (job 256760); with the basis in
+    train mode it gives the same ones on the 8 targets checked (job 258505).
+
+  Consequences:
+  - The DINOv3-L campaign (official model, seed 0) is reproducible and stays valid.
+  - The official basis depends on the torch seed. The effect on the test mIoU is not measured: to declare.
+  - Fix: `encoders.official_basis_mode` (DINOv3 only), seed 0 in `calibration.build_model`.
+  - The DINOv3 S/B/L calibrations and COCO-20i val scores made before this date use the eval-mode basis and are
+    superseded. Their directories are kept; `calibration.finished_calibration` ignores them.
+  - SurgeNetXL (no coordinate augmentation) and LemonFM are unaffected.
+
 ### 10.2.2 First results, extended grid and COCO-20i benchmark (2026-12-09)
 
 **Grid v1 (jobs 251914-251921), COCO-20i train, 3000 episodes.** Best cell, pooled mIoU, cross-validated
@@ -541,6 +559,18 @@ evaluation (seed 0, `np.random` calls of `DatasetCOCO.load_frame`; equal names c
 `inference_segmentation.py`. Two configurations per encoder on the same episodes: the calibrated cell
 (grid ext) and the paper cell. Sanity: DINOv3-L with the paper cell must give about 57.6 (job 253511);
 the encoders: jobs 253512-253519, each after its calibration.
+
+**CRF in the benchmark (2026-12-09, eval version 2).** The paper's Sec. 4 (Implementation details): *"we
+bilinearly interpolate them to original resolution, and apply mask refinement with a CRF"*. The CRF is part of
+the method on every benchmark (no ablation of it in the paper), so the 57.6 of Tab. 1/8 is a CRF number,
+while the calibration and the first benchmark version were bilinear only: comparing the sanity run to 57.6
+mixed the two. Jobs 253511-253519 were cancelled before starting. Each configuration is now scored with both
+refiners on the same episodes: the bilinear mask of the grid, and the official `_finalize_mask` with
+`mask_refiner='crf'` (bilinear to 640 x 640, CRF on a 10 px band, bilinear to 1024 x 1024), keys
+`<configuration>/bilinear` and `<configuration>/crf` in `results.json`. The CRF result is the one compared with
+the paper. `check_official` also checks the CRF masks against `predict_mask` (`check_official_crf.json`).
+The calibration stays bilinear: the CRF on every grid cell would multiply its cost, the paper does not say
+whether its selection used it, and our bilinear DINOv3-L cell matches the paper's Fig. 7 value (57.19 / 57.14).
 
 ### 10.3 Encoder set (decided)
 
@@ -650,3 +680,49 @@ metric A narrow the grid that the full INSID3 search on validation then explores
   and 40,504 val images, masks, splits `trn/` and `val/`); DINOv3 S/B in `/work/tesi_cmininno/pretrained/dinov3/`
   (symlinked in `INSID3/pretrain/`); SurgeNetXL-DINOv3 S/B/L and LemonFM in `/work/tesi_cmininno/pretrained/`.
   The INSID3 COCO loader reads only the `val` split: the calibration needs `trn`.
+
+## 11. Encoder study on the surgical datasets (decided 2026-12-11)
+
+The INSID3 campaign of sections 8-9 is repeated with the other encoders of 10.3. DINOv3-L is **not** rerun:
+its runs (paper values, official hub model) are the DINOv3-L row of the study.
+
+### 11.1 Decisions (user, 2026-12-11)
+
+- **Hyperparameters:** the encoder's COCO-20i calibration (10.2), as the paper's Tab. 8 / App. C.2 tunes per
+  backbone. No in-domain calibration.
+- **Selection metric:** only the paper's metric. The few-shot mIoU of each class fold (`calibration.class_miou`,
+  the official `AverageMeter`) and the cell with the best mean over the 3 folds. The paper does not state the
+  selection rule of its k-fold procedure (App. B): this rule is ours. The pooled mIoU over the 80 classes that
+  `calibration.select` writes in `selection.json` is not used; on grid ext it picks the same cell for all 8
+  encoders. The DINOv3-S/B configs come from the corrected calibrations (2026-12-13, 10.2.1): s = 0.4 C.
+- **Overlap (10.4):** SurgeNetXL results on CholecSeg8k and DSAD are reported as optimistic.
+- **Methods:** INSID3 (bilinear and CRF) and the linear probe, with the probe recipe of 8.3 unchanged (L2 1e-4).
+- **Runs:** test only, 7 encoders x (CholecSeg8k folds 0-3, DSAD, SAR-RARP50) = 42 runs, each with
+  N = 1, 2, 4, 5, 8, 16 in one run: `manifest_dir=/work/tesi_cmininno/insid3/manifests_n5`, `n_list=[1,2,4,5,8,16]`.
+  The references are those of the DINOv3-L main and n5 runs (the n5 manifests differ from the original ones only
+  in `config.n_list`).
+
+### 11.2 Implementation
+
+- `configs/insid3/encoder/<name>.yaml`, one per encoder, written by `scripts/insid3/make_encoder_configs.py`
+  from the encoder's grid-ext calibration (scores recomputed from the calibration chunks with the rule above):
+  tau, `merge_threshold` (alpha), `s_frac`, `svd_components`, `image_size` 1024, `crf_size` 640,
+  `optimistic_on`, and the provenance (`source`). `svd_components = round(s_frac x min(C, patches))`, as
+  `Grid.ranks`. `dinov3_l.yaml` holds the paper values and serves only the equivalence check.
+- `insid3_experiment.py encoder=<name>`: the `insid3` block is replaced by the encoder's config, and the model is
+  built by `src/insid3/encoder_model.build_encoder_model`: the official `INSID3` around `encoders.DenseHub`, with
+  `mask_refiner='crf'` and `resize_to_orig_size=True` as the campaign. Without `encoder` nothing changes (same
+  code path, same fingerprint). With it the fingerprint gets an `encoder` block (spec, weight size, config, code
+  hashes of `encoder_model.py` and `encoders.py`).
+- Run directories `<dataset>_<split>_<eval>_<encoder>`; W&B tags `encoder_study`, `encoder_<name>` and
+  `optimistic` where it applies; evaluation runs in the groups `insid3-<dataset>-<kind>-encoders`, apart from
+  the DINOv3-L campaign. Evaluation needs `--manifest-dir /work/tesi_cmininno/insid3/manifests_n5`.
+
+### 11.3 Checks before the campaign
+
+- **Equivalence:** `encoder=dinov3_l` (paper values) on the first 8 DSAD test targets must reproduce the existing
+  DSAD test run (official hub model, same code hashes, L40S) array for array: `scripts/insid3/check_encoder_path.sh`
+  (job 256760: failed, positional basis built in eval mode, see 10.2.1; job 258728 after the fix: 8/8 identical).
+- **Smoke:** LemonFM s3 (ConvNeXt, stride 16) and SurgeNetXL-B (`svd_components` 0, no debiasing), 2 DSAD test
+  targets each, probe included (jobs 256762, 256763).
+- LemonFM s4: config written after its grid-ext calibration (job 253510).

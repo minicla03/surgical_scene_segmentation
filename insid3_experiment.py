@@ -39,6 +39,14 @@ def benchmark_cfg(dataset: str):
 def main() -> int:
     cfg = OmegaConf.merge(OmegaConf.load(ROOT / "configs" / "insid3" / "experiment.yaml"),
                           OmegaConf.from_cli(sys.argv[1:]))
+    # encoder study (design doc 11): encoder=<name> replaces the insid3 block with the encoder's config.
+    # Without it nothing changes (official DINOv3-L, paper defaults) and the fingerprint is the same as before.
+    enc_cfg = None
+    if cfg.get("encoder"):
+        from src.insid3.encoder_model import load_encoder_config  # noqa: PLC0415
+        enc_cfg = load_encoder_config(str(cfg.encoder))
+        cfg.insid3 = OmegaConf.create({k: enc_cfg[k] for k in ("image_size", "svd_components", "s_frac", "tau",
+                                                               "merge_threshold", "crf_size")})
     torch.manual_seed(int(cfg.seed))
     bcfg = benchmark_cfg(cfg.dataset)
     dataset = instantiate(bcfg.data.dataset)
@@ -81,8 +89,16 @@ def main() -> int:
         # vs L40S, 2026-12-07): a run never mixes GPU models, a resume on another model gets a new directory
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
     }
+    if enc_cfg is not None:
+        from src.insid3 import encoders as E  # noqa: PLC0415
+        from src.insid3.encoder_model import CODE_FILES as ENC_CODE  # noqa: PLC0415
+        spec = E.ENCODERS[str(cfg.encoder)]
+        fingerprint["encoder"] = {"spec": spec.describe(), "weights_bytes": spec.weights.stat().st_size,
+                                  "config": OmegaConf.to_container(enc_cfg, resolve=True),
+                                  "code": {f: sha256_file(ROOT / f) for f in ENC_CODE}}
     fp = fingerprint_id(fingerprint)
-    name = f"{cfg.dataset}_{cfg.split}_{cfg.eval_split}" + (f"_{cfg.tag}" if cfg.tag else "")
+    name = (f"{cfg.dataset}_{cfg.split}_{cfg.eval_split}" + (f"_{cfg.encoder}" if cfg.get("encoder") else "")
+            + (f"_{cfg.tag}" if cfg.tag else ""))
     run_dir = Path(cfg.out_root) / name / fp
     print(f"[insid3] run dir {run_dir}", flush=True)
     print(f"[insid3] repo commit {git_commit(ROOT)}, INSID3 commit {fingerprint['insid3_commit']}", flush=True)
@@ -93,10 +109,18 @@ def main() -> int:
         targets = targets[:int(cfg.limit_targets)]
 
     i3 = cfg.insid3
-    model = fast_mod.build_official_model(model_size=i3.model_size, image_size=int(i3.image_size),
-                                          svd_components=int(i3.svd_components), tau=float(i3.tau),
-                                          merge_threshold=float(i3.merge_threshold), mask_refiner="crf",
-                                          crf_size=int(i3.crf_size))
+    if enc_cfg is None:
+        model = fast_mod.build_official_model(model_size=i3.model_size, image_size=int(i3.image_size),
+                                              svd_components=int(i3.svd_components), tau=float(i3.tau),
+                                              merge_threshold=float(i3.merge_threshold), mask_refiner="crf",
+                                              crf_size=int(i3.crf_size))
+    else:
+        from src.insid3.encoder_model import build_encoder_model  # noqa: PLC0415
+        model = build_encoder_model(str(cfg.encoder), image_size=int(i3.image_size),
+                                    svd_components=int(i3.svd_components), tau=float(i3.tau),
+                                    merge_threshold=float(i3.merge_threshold), crf_size=int(i3.crf_size))
+        print(f"[insid3] encoder {cfg.encoder}: tau {i3.tau}, alpha {i3.merge_threshold}, "
+              f"s {i3.svd_components} ({i3.s_frac:.3f} of the basis)", flush=True)
     fast = fast_mod.FastINSID3(model)
     logger = start_wandb(cfg, bcfg, name, fp, run_dir, fingerprint, len(targets))
     runner = Runner(fast=fast, dataset=dataset, dataset_name=cfg.dataset, manifest=manifest, cells=cells,
@@ -130,6 +154,15 @@ def main() -> int:
     return code
 
 
+def encoder_tags(encoder, dataset: str) -> list[str]:
+    """W&B tags of the encoder study: the encoder, and ``optimistic`` where its pretraining saw the dataset."""
+    if not encoder:
+        return []
+    from src.insid3.encoder_model import load_encoder_config  # noqa: PLC0415
+    optimistic = dataset in list(load_encoder_config(str(encoder)).optimistic_on)
+    return ["encoder_study", f"encoder_{encoder}"] + (["optimistic"] if optimistic else [])
+
+
 def start_wandb(cfg, bcfg, name, fp, run_dir, fingerprint, n_targets):
     """Monitoring run of this runner job. Deterministic id: a resumed job continues the same run."""
     if not cfg.wandb.enabled:
@@ -140,7 +173,8 @@ def start_wandb(cfg, bcfg, name, fp, run_dir, fingerprint, n_targets):
     logger = WandbLogger(
         enabled=True, project=wcfg.project, entity=wcfg.entity, name=f"insid3-run-{name}", mode=cfg.wandb.mode,
         run_id=run_id, resume="allow", job_type="insid3_inference", group=f"insid3-{cfg.dataset}",
-        tags=["insid3", "insid3_inference", cfg.dataset, str(cfg.split), str(cfg.eval_split)],
+        tags=["insid3", "insid3_inference", cfg.dataset, str(cfg.split), str(cfg.eval_split)]
+        + encoder_tags(cfg.get("encoder"), cfg.dataset),
         config={"dataset": cfg.dataset, "fold": cfg.split, "eval_split": cfg.eval_split, "run_dir": str(run_dir),
                 "fingerprint_id": fp, "targets": n_targets, "fingerprint": fingerprint})
     if not logger.is_active:
