@@ -24,6 +24,7 @@ estimated as ``INSID3._build_positional_basis`` does (a constant image, fp32, SV
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from dataclasses import dataclass
@@ -145,6 +146,35 @@ class DenseHub(nn.Module):
         return (self.enc._features(x),)
 
 
+# How the positional basis of the DINOv3 encoders is built; recorded in the calibration fingerprints, so that
+# the calibrations made before 2026-12-13 (basis in eval mode, not the official one) are never selected.
+DINOV3_BASIS = "train_mode_seed0"
+
+
+def basis_mode(spec: EncoderSpec) -> str:
+    """Identifier of the positional basis of an encoder (see ``official_basis_mode``)."""
+    return DINOV3_BASIS if spec.family == "dinov3" else "eval_mode"
+
+
+@contextlib.contextmanager
+def official_basis_mode(encoder: Encoder):
+    """Mode of the encoder while the ``INSID3`` constructor builds the positional basis.
+
+    The official code builds the basis in the constructor, on the hub model still in train mode (``.eval()``
+    comes later). The Meta DINOv3 models then rescale the RoPE coordinates at random
+    (``pos_embed_rope_rescale_coords=2``), so the basis depends on the torch seed and differs from the eval
+    one: the masks change (jobs 256760, 258505). Reproduced for DINOv3 only: SurgeNetXL has no coordinate
+    augmentation, and the ConvNeXt of LemonFM would apply stochastic depth, which is not part of INSID3.
+    Seed torch before building the encoder."""
+    train = encoder.spec.family == "dinov3"
+    if train:
+        encoder.net.train()
+    try:
+        yield
+    finally:
+        encoder.net.eval()
+
+
 def _dinov3_module():
     root = str(DINOV3_HUB)
     if root not in sys.path:
@@ -193,6 +223,7 @@ def positional_basis(encoder: Encoder, image_size: int, device: str = "cuda") ->
 
     ``INSID3._build_positional_basis``: zero image normalised with the ImageNet statistics, fp32
     features, L2 normalisation over channels, centring, SVD. Debiasing with rank s uses ``[:, :s]``.
+    Encoder in its current (eval) mode: for DINOv3 the official basis is the one of ``official_basis_mode``.
     """
     x = torch.zeros(1, 3, image_size, image_size, device=device)
     mean = torch.tensor(IMAGENET_MEAN, device=device).view(1, 3, 1, 1)

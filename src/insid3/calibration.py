@@ -157,12 +157,18 @@ class EpisodeResult:
     candidates: np.ndarray             # (S,) int32 candidate patches (0 -> empty mask)
     forward_fallback: np.ndarray       # (S,) int8
     info: dict = field(default_factory=dict)
+    crf: np.ndarray | None = None      # (len(crf_cells), 2) int64 [intersection, union] with CRF refinement
 
 
 @torch.no_grad()
 def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: np.ndarray, tgt_img,
-                tgt_mask: np.ndarray) -> EpisodeResult:
-    """All grid cells of one episode. ``fast``: ``FastINSID3`` around the encoder's INSID3 model."""
+                tgt_mask: np.ndarray, crf_cells=()) -> EpisodeResult:
+    """All grid cells of one episode. ``fast``: ``FastINSID3`` around the encoder's INSID3 model.
+
+    ``crf_cells``: grid indices ``(ti, si, ai)`` whose mask is also refined with the official CRF
+    (``_finalize_mask`` with ``mask_refiner='crf'``: bilinear to the CRF size, CRF, bilinear to
+    ``image_size``), the paper's pipeline (Sec. 4); the model must be built with ``crf_size``.
+    """
     from src.insid3.fast import TargetState  # noqa: PLC0415
     model = fast.model
     size = model.image_size
@@ -189,6 +195,8 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
     fallback = np.zeros(s_n, dtype=np.int8)
     gt_area = int(gt.sum())
     upsample = _upsample(fast)
+    crf_index = {tuple(c): j for j, c in enumerate(crf_cells)}
+    crf = np.zeros((len(crf_index), 2), dtype=np.int64)
     for si, rank in enumerate(grid.ranks(full_basis.shape[1])):
         model.positional_basis = full_basis[:, :rank].contiguous()
         deb = model._debias_features(fmaps_norm)
@@ -210,7 +218,13 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
                 i = int((up & gt).sum())
                 inter[ti, si, ai] = i
                 union[ti, si, ai] = int(up.sum()) + gt_area - i
-    return EpisodeResult(inter, union, np.array(ks, dtype=np.int32), cand, fallback)
+                j = crf_index.get((ti, si, ai))
+                if j is not None:                                # the empty mask too: official path
+                    up = fast.finalize(small, state, "crf")
+                    i = int((up & gt).sum())
+                    crf[j] = (i, int(up.sum()) + gt_area - i)
+    return EpisodeResult(inter, union, np.array(ks, dtype=np.int32), cand, fallback,
+                         crf=crf if crf_index else None)
 
 
 def _upsample(fast):
@@ -271,18 +285,46 @@ def save_json(path: Path, obj) -> None:
     Path(path).write_text(json.dumps(obj, indent=1))
 
 
-def build_model(encoder_name: str, image_size: int = 1024, device: str = "cuda"):
+def finished_calibration(calib_root: Path, encoder: str, grid_name: str) -> Path:
+    """The finished calibration run of ``encoder`` on grid ``grid_name`` (exactly one). Runs whose positional
+    basis is not the official one (DINOv3 before 2026-12-13) are ignored."""
+    from src.insid3 import encoders as E  # noqa: PLC0415
+    want, basis = GRIDS[grid_name].describe(), E.basis_mode(E.ENCODERS[encoder])
+    runs = []
+    for d in sorted((Path(calib_root) / encoder).glob("*")):
+        if not (d / "DONE").exists() or not (d / "fingerprint.json").exists():
+            continue
+        fp = json.loads((d / "fingerprint.json").read_text())
+        if fp["grid"] == want and fp.get("positional_basis", "eval_mode") == basis:
+            runs.append(d)
+    if len(runs) != 1:
+        raise RuntimeError(f"{encoder}: {len(runs)} finished calibrations on grid {grid_name} "
+                           f"with basis {basis}: {runs}")
+    return runs[0]
+
+
+def build_model(encoder_name: str, image_size: int = 1024, device: str = "cuda", crf_size: int | None = None):
     """Official ``INSID3`` object around one of the study's encoders, bilinear upsampling, masks at
     ``image_size`` (``resize_to_orig_size=False``, as the official evaluation). The positional basis is
     built by the official code with all its columns (``svd_components = C``, at most min(C, patches)): the
-    grid slices it."""
+    grid slices it. With ``crf_size`` the official CRF is also initialised (as the constructor does for
+    ``mask_refiner='crf'``), while ``mask_refiner`` stays ``bilinear``: ``predict_mask`` is unchanged and
+    ``FastINSID3.finalize(..., 'crf')`` gives the CRF masks. Torch is seeded with 0, the seed of the
+    campaign: the official DINOv3 basis depends on it (``encoders.official_basis_mode``)."""
     from src.insid3 import encoders as E  # noqa: PLC0415
     from src.insid3.fast import _import_official  # noqa: PLC0415
     _import_official()                                   # puts INSID3 on sys.path
     from models.insid3 import INSID3  # noqa: PLC0415
+    torch.manual_seed(0)
     enc = E.build_encoder(encoder_name, device=device)
-    model = INSID3(encoder=E.DenseHub(enc), image_size=image_size, svd_components=enc.spec.channels,
-                   mask_refiner="bilinear", resize_to_orig_size=False, device=device)
+    with E.official_basis_mode(enc):
+        model = INSID3(encoder=E.DenseHub(enc), image_size=image_size, svd_components=enc.spec.channels,
+                       mask_refiner="bilinear", resize_to_orig_size=False, device=device)
+    if crf_size is not None:
+        from utils.refinement import init_crf  # noqa: PLC0415
+        model.crf_size = int(crf_size)
+        model._crf_size = (model.crf_size, model.crf_size)
+        model._crf, model._crf_band_px, model._crf_p_core = init_crf(model.crf_size, device)
     for p in model.parameters():
         p.requires_grad = False
     return model.to(device).eval()

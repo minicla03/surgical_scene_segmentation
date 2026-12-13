@@ -111,7 +111,7 @@ def main() -> int:
     fp_cfg = {k: v for k, v in OmegaConf.to_container(cfg, resolve=True).items() if k not in NOT_IN_FINGERPRINT}
     fingerprint = {
         "calibration_version": CALIBRATION_VERSION, "config": fp_cfg, "grid": grid.describe(),
-        "encoder": spec.describe(), "weights_bytes": spec.weights.stat().st_size,
+        "encoder": spec.describe(), "positional_basis": E.basis_mode(spec), "weights_bytes": spec.weights.stat().st_size,
         "episodes_file": ep_path.name, "code": code_hash_files(), "insid3_code": code_hash(INSID3_ROOT),
         "torch": torch.__version__,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",

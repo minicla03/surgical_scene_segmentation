@@ -8,7 +8,7 @@ import torch.nn.functional as F
 import torchvision
 
 from src.insid3.encoders import (ENCODERS, Encoder, EncoderSpec, debias, encode, lemonfm_feature_state_dict,
-                                 positional_basis, surgenetxl_state_dict)
+                                 official_basis_mode, positional_basis, surgenetxl_state_dict)
 
 
 def test_registry_has_the_seven_encoders_and_two_lemon_stages():
@@ -93,3 +93,35 @@ def test_surgenetxl_small_loads_strictly_on_cpu():
     assert enc.net.n_storage_tokens == 0
     out = enc(torch.randn(1, 3, 64, 64))
     assert out.shape == (1, 384, 4, 4)
+
+
+@pytest.mark.parametrize("family,train", [("dinov3", True), ("surgenetxl", False), ("lemonfm", False)])
+def test_official_basis_mode_is_train_only_for_dinov3_and_restores_eval(family, train):
+    enc = Encoder(EncoderSpec("t", family, "s", 4, 8, weights=None), _Conv())
+    assert not enc.net.training
+    with official_basis_mode(enc):
+        assert enc.net.training is train and enc.net.conv.training is train
+    assert not enc.net.training and not enc.net.conv.training
+    with pytest.raises(RuntimeError), official_basis_mode(enc):
+        raise RuntimeError
+    assert not enc.net.training
+
+
+def test_finished_calibration_ignores_the_old_dinov3_basis(tmp_path):
+    import json
+    from src.insid3 import calibration as C
+
+    def run(encoder, name, **extra):
+        d = tmp_path / encoder / name
+        d.mkdir(parents=True)
+        (d / "DONE").write_text("{}")
+        (d / "fingerprint.json").write_text(json.dumps({"grid": C.GRIDS["ext"].describe(), **extra}))
+        return d
+
+    run("dinov3_s", "old")
+    with pytest.raises(RuntimeError):
+        C.finished_calibration(tmp_path, "dinov3_s", "ext")
+    new = run("dinov3_s", "new", positional_basis="train_mode_seed0")
+    assert C.finished_calibration(tmp_path, "dinov3_s", "ext") == new
+    old = run("surgenetxl_s", "old")                       # runs without the field stay valid for the others
+    assert C.finished_calibration(tmp_path, "surgenetxl_s", "ext") == old
