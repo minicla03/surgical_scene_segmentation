@@ -219,7 +219,7 @@ def main() -> int:
                                  "missing_cells": len(missing)})
         run.log({**{f"tables/{k}": wandb.Table(dataframe=v.reset_index(drop=True)) for k, v in tables.items()},
                  **{f"figures/{p.stem}": wandb.Image(str(p)) for p in figures}})
-        art = wandb.Artifact(f"insid3-analysis-{name}", type="insid3-analysis")
+        art = wandb.Artifact(f"insid3-analysis-{name.replace('+', '-')}", type="insid3-analysis")
         art.add_dir(str(out))
         run.log_artifact(art)
         run.finish()
