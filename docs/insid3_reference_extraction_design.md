@@ -1,9 +1,9 @@
 # INSID3 reference-frame extraction: design
 
-Status: **approved 2026-12-06** (draft of 2026-12-04, revised after the scientific review in section 8). No code
-written yet. Scope for now: DINOv3 only; other encoders come later. Implementation details still to settle: 8.6.
-Scope: only the *data preparation* step (choosing and saving reference frames). Running INSID3 and its evaluation are
-a separate design, see "Out of scope".
+Status: **approved 2026-12-06** (draft of 2026-12-04, revised after the scientific review in section 8) and
+implemented. The DINOv3-L campaign is complete; the study of the other encoders is running (2026-12-14).
+Scope: sections 1-7 cover only the *data preparation* step (choosing and saving reference frames). The experiment,
+its evaluation and its analysis are in sections 8-9, the encoder study in sections 10-11.
 
 ## 1. Intent
 
@@ -524,53 +524,84 @@ Code: `src/insid3/calibration.py`, `insid3_calibrate.py`, `scripts/insid3/calibr
     superseded. Their directories are kept; `calibration.finished_calibration` ignores them.
   - SurgeNetXL (no coordinate augmentation) and LemonFM are unaffected.
 
-### 10.2.2 First results, extended grid and COCO-20i benchmark (2026-12-09)
+### 10.2.2 Calibration results and COCO-20i benchmark (2026-12-09, final numbers 2026-12-14)
 
-**Grid v1 (jobs 251914-251921), COCO-20i train, 3000 episodes.** Best cell, pooled mIoU, cross-validated
-estimate and the mIoU of the paper cell (tau 0.6, s = 0.49 C, alpha 0.2) measured by us on the same episodes:
+**Grid.** The final results use grid ext (`C.GRIDS["ext"]`, the default): grid v1 of 10.2.1 plus tau 0.95 and
+alpha {0, 0.01, 0.02, 0.03}. It was added because on grid v1 (jobs 251914-251921) the surgical encoders chose
+alpha = 0.05, the lower edge. All eight encoders use the same grid.
 
-| Encoder | tau | s | alpha | mIoU | CV | paper cell |
-|---|---|---|---|---|---|---|
-| DINOv3-S | 0.7 | 188 | 0.2 | 46.93 | 46.27 | 43.35 |
-| DINOv3-B | 0.7 | 375 | 0.2 | 54.86 | 54.25 | 51.79 |
-| DINOv3-L | 0.6 | 614 | 0.2 | 57.19 | 56.71 | 57.14 |
-| SurgeNetXL-S | 0.7 | 0 | 0.05 | 15.54 | 15.28 | 14.05 |
-| SurgeNetXL-B | 0.9 | 0 | 0.05 | 14.96 | 14.56 | 11.46 |
-| SurgeNetXL-L | 0.7 | 205 | 0.05 | 15.32 | 15.21 | 13.29 |
-| LemonFM s3 | 0.9 | 307 | 0.05 | 11.06 | 11.03 | 11.01 |
-| LemonFM s4 | 0.5 | 205 | 0.05 | 14.29 | 14.27 | 8.10 |
+**Superseded runs.** The DINOv3 S/B/L runs on grid v1, their first grid-ext runs (jobs 253503-253505) and their first
+benchmark runs (jobs 256645-256647) used the eval-mode positional basis (correction of 2026-12-13 in 10.2.1). They
+are replaced by the jobs below and must not be cited.
 
-- DINOv3-L recovers the paper's values (top five cells: tau 0.6, alpha 0.2, s from 0.2 C to 0.6 C).
-- Predicting the whole image gives 11.06 on these episodes (job 251968). LemonFM stage 3 is exactly that:
-  2-3 clusters per image, masks covering 99.9 % of it. The surgical encoders are near this floor on COCO,
-  with alpha at the lower edge of the grid and s flat (0.1-0.3 points between s = 0 and 0.49 C).
-- The paper's C.2 runs the same experiment (other backbones, *"without any algorithmic changes"*,
-  hyperparameters tuned per backbone, mIoU on COCO-20i: DINOv3 57.6, PE 48.4, DINOv2 45.1, Franca 39.2,
-  SD 2.1 33.2) and reads it through two properties: cross-image semantic correspondence and dense
-  intra-image structure. Hence no change to the method for LemonFM stage 3 (it is reported as failing).
+**Calibration, COCO-20i train** (3 class folds x 1000 episodes, 1-shot, bilinear, no CRF). mIoU in %, computed per
+class fold with the official `AverageMeter` and averaged over the 3 folds (selection rule of 11.1). "CV": each
+fold scored with the cell chosen on the other two. "Paper cell": tau 0.6, s = 0.49 C, alpha 0.2, on the same
+episodes.
 
-**Grid ext** (`C.GRIDS["ext"]`, now the default): v1 plus tau 0.95 and alpha {0, 0.01, 0.02, 0.03}; rerun for
-all eight encoders so that one grid serves the whole table (jobs 253503-253510).
+| Encoder | tau | s | alpha | mIoU | CV | Paper cell | Job |
+|---|---|---|---|---|---|---|---|
+| DINOv3-S | 0.7 | 154 (0.4 C) | 0.2 | 46.88 | 46.09 | 43.03 | 258729 |
+| DINOv3-B | 0.7 | 307 (0.4 C) | 0.2 | 54.89 | 54.42 | 51.36 | 258731 |
+| DINOv3-L | 0.6 | 410 (0.4 C) | 0.2 | 57.24 | 56.49 | 56.82 | 258733 |
+| SurgeNetXL-S | 0.7 | 0 | 0.03 | 15.62 | 15.62 | 14.03 | 253506 |
+| SurgeNetXL-B | 0.9 | 0 | 0.05 | 14.95 | 14.55 | 11.44 | 253507 |
+| SurgeNetXL-L | 0.7 | 205 (0.2 C) | 0.05 | 15.30 | 15.21 | 13.27 | 253508 |
+| LemonFM s3 | 0.9 | 307 (0.4 C) | 0 | 11.05 | 11.00 | 11.00 | 253509 |
+| LemonFM s4 | 0.5 | 205 (0.2 of 1024) | 0.03 | 14.31 | 14.27 | 8.09 | 253510 |
+
+- The pooled mIoU of `selection.json` picks the same cell for every encoder.
+- DINOv3-L recovers the paper's tau and alpha: the four best cells all have tau 0.6 and alpha 0.2, with s from
+  0.2 C to 0.6 C, within about 0.4 points (pooled ranking). The paper's cell is the fourth.
+- Predicting the whole image gives 11.06 (pooled) on these episodes (job 251968). LemonFM stage 3 is exactly that:
+  2-3 clusters per image, masks covering 99.9 % of it (measured on grid v1). The other surgical encoders are only 3
+  to 5 points above this floor.
+- With grid ext, alpha is no longer at the edge, except for LemonFM stage 3, where it does not matter.
+- The surgical campaign (section 11) uses these cells, except DINOv3-L, which keeps the paper's values.
 
 **COCO-20i benchmark (Tab. 8 protocol)**: `insid3_coco_eval.py`, `scripts/insid3/coco_eval.sh`, module
 `src/insid3/coco_benchmark.py`. The val split, 4 folds x 1000 episodes drawn exactly as the official
 evaluation (seed 0, `np.random` calls of `DatasetCOCO.load_frame`; equal names checked in
 `test_insid3_coco_benchmark`), `AverageMeter` per fold, mean over folds, TF32 on as in
 `inference_segmentation.py`. Two configurations per encoder on the same episodes: the calibrated cell
-(grid ext) and the paper cell. Sanity: DINOv3-L with the paper cell must give about 57.6 (job 253511);
-the encoders: jobs 253512-253519, each after its calibration.
+(grid ext) and the paper cell.
+
+mIoU in %, mean over the 4 folds:
+
+| Encoder | Calibrated, CRF | Paper cell, CRF | Calibrated, bilinear | Paper cell, bilinear | Job |
+|---|---|---|---|---|---|
+| DINOv3-S | 48.32 | 45.13 | 47.94 | 44.76 | 258730 |
+| DINOv3-B | 54.49 | 52.61 | 53.99 | 52.10 | 258732 |
+| DINOv3-L | 56.98 | 57.18 | 56.40 | 56.59 | 258734 |
+| SurgeNetXL-S | 16.05 | 14.39 | 15.94 | 14.27 | 256648 |
+| SurgeNetXL-B | 15.39 | 12.08 | 15.31 | 12.06 | 256649 |
+| SurgeNetXL-L | 15.86 | 14.44 | 15.67 | 14.22 | 256650 |
+| LemonFM s3 | 11.53 | 11.52 | 11.53 | 11.52 | 256651 |
+| LemonFM s4 | 13.99 | 8.60 | 13.90 | 8.59 | 256652 |
+
+- **Sanity check.** DINOv3-L with the paper cell and CRF gives 57.18; the paper reports 57.6 (Tab. 8). On the first 20
+  episodes our masks are identical to the official `predict_mask`, with and without CRF (20/20, job 258734).
+- **DINOv3-L.** The paper cell is 0.2 points better than our calibrated one on val, which supports keeping the
+  paper's values in the main campaign.
+- **Other encoders.** Calibration helps every encoder except LemonFM stage 3, which fails with any setting: 1.9 to
+  3.2 points for DINOv3-B and S, 1.4 to 5.4 for the other surgical ones.
+- **Reading.** The paper's C.2 runs the same experiment (other backbones, *"without any algorithmic changes"*,
+  hyperparameters tuned per backbone, mIoU on COCO-20i: DINOv3 57.6, PE 48.4, DINOv2 45.1, Franca 39.2, SD 2.1 33.2)
+  and reads it through two properties: cross-image semantic correspondence and dense intra-image structure. Hence
+  no change to the method for LemonFM stage 3: it is reported as failing.
+- **Limit.** COCO holds natural images, so these scores do not rank the encoders for surgery. On DSAD the three
+  SurgeNetXL models are above DINOv3-L (optimistic, 10.4).
 
 **CRF in the benchmark (2026-12-09, eval version 2).** The paper's Sec. 4 (Implementation details): *"we
 bilinearly interpolate them to original resolution, and apply mask refinement with a CRF"*. The CRF is part of
 the method on every benchmark (no ablation of it in the paper), so the 57.6 of Tab. 1/8 is a CRF number,
-while the calibration and the first benchmark version were bilinear only: comparing the sanity run to 57.6
-mixed the two. Jobs 253511-253519 were cancelled before starting. Each configuration is now scored with both
-refiners on the same episodes: the bilinear mask of the grid, and the official `_finalize_mask` with
+while the calibration and the first benchmark version were bilinear only. Each configuration is therefore scored
+with both refiners on the same episodes: the bilinear mask of the grid, and the official `_finalize_mask` with
 `mask_refiner='crf'` (bilinear to 640 x 640, CRF on a 10 px band, bilinear to 1024 x 1024), keys
 `<configuration>/bilinear` and `<configuration>/crf` in `results.json`. The CRF result is the one compared with
 the paper. `check_official` also checks the CRF masks against `predict_mask` (`check_official_crf.json`).
-The calibration stays bilinear: the CRF on every grid cell would multiply its cost, the paper does not say
-whether its selection used it, and our bilinear DINOv3-L cell matches the paper's Fig. 7 value (57.19 / 57.14).
+The calibration stays bilinear: the CRF on every grid cell would multiply its cost, and the paper does not say
+whether its selection used it.
 
 ### 10.3 Encoder set (decided)
 
