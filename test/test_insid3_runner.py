@@ -10,8 +10,10 @@ from src.insid3.compose import (compose_binary_probes, compose_by_score, compose
                                 patch_scores_to_pixels)
 from src.insid3.probe import IGNORE, fit_probe, probe_logits, upsample, upsample_matrix
 from src.insid3.references import Frame, build_manifest
-from src.insid3.runner import (Cell, atomic_save_npz, binary_counts, build_cells, cell_queries,
-                               fingerprint_id, reference_labels, to_metric_resolution)
+from src.insid3.bookkeeping import atomic_save_npz, fingerprint_id
+from src.insid3.masks import binary_counts, to_metric_resolution
+from src.insid3.protocols import Cell, build_cells, protocol
+from src.insid3.runner import reference_labels
 
 
 # ---------------------------------------------------------------- composition
@@ -124,19 +126,23 @@ def _manifest():
                           evaluable=["a", "b", "rare"], n_list=[1, 2, 4, 8], draws=2, base_seed=1, min_area=0.0005)
 
 
+def _queries(manifest, cell, class_ids):
+    return protocol(cell.protocol).queries(manifest, cell, class_ids)
+
+
 def test_cell_queries_per_class_short_pool_is_na():
     m = _manifest()
     ids = {n: i for i, n in enumerate(CLASSES)}
-    q4 = cell_queries(m, Cell("per_class", 0, 4), ids)
+    q4 = _queries(m, Cell("per_class", 0, 4), ids)
     assert 3 not in q4 and set(q4) == {1, 2}                # rare has 3 eligible frames < 4
-    q2 = cell_queries(m, Cell("per_class", 0, 2), ids)
+    q2 = _queries(m, Cell("per_class", 0, 2), ids)
     assert len(q2[3]) == 2 and q2[1] == q4[1][:2]
 
 
 def test_cell_queries_frame_budget_only_classes_in_frames():
     m = _manifest()
     ids = {n: i for i, n in enumerate(CLASSES)}
-    q = cell_queries(m, Cell("frame_budget", 1, 4), ids)
+    q = _queries(m, Cell("frame_budget", 1, 4), ids)
     refs = m["frame_budget"]["draws"][1]["references"][:4]
     for cls, frames in q.items():
         assert frames == tuple(r["frame_id"] for r in refs if CLASSES[cls] in r["classes"])

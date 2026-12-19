@@ -13,11 +13,7 @@
 # Stage-by-stage INSID3 trace for notebooks/insid3_pipeline_analysis.ipynb.
 #   sbatch --job-name=insid3-trace-<what> scripts/insid3/pipeline_trace.sh --runs RUN ... --out DIR
 set -eo pipefail
-ulimit -c 0
-PY=/work/tesi_cmininno/envs/insid3/bin/python
-unset VIRTUAL_ENV
-export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH
-export CUBLAS_WORKSPACE_CONFIG=:4096:8
-export PYTHONUNBUFFERED=1
-cd /homes/cmininno/tesi/sss-insid3
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/slurm/env.sh"
+use_insid3
 $PY scripts/insid3/pipeline_trace.py "$@"

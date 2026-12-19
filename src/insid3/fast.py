@@ -16,69 +16,18 @@ N values (nested reference sets) and draws:
 The algorithm is the official one: every step mirrors ``predict_mask``, ``_locate_candidates`` and
 ``_seed_and_aggregate`` line by line, and the official helpers (feature extraction, debiasing,
 clustering, ``downsample_mask``, ``_finalize_mask`` with bilinear or CRF refinement) are called
-directly. The official repository is not modified. ``scripts/insid3/check_fast_equivalence.py``
+directly. The official repository is not modified. ``scripts/insid3/checks/check_fast_equivalence.py``
 checks on real frames that this path gives the same masks as ``predict_mask``.
 """
 from __future__ import annotations
 
-import contextlib
 import math
-import os
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
-INSID3_ROOT = Path(os.environ.get("INSID3_ROOT", "/homes/cmininno/tesi/INSID3"))
-
-
-def _import_official():
-    """Import the official INSID3 package (``models``, ``utils``) from ``INSID3_ROOT``."""
-    root = str(INSID3_ROOT)
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    from models import build_insid3  # noqa: PLC0415
-    from utils.clustering import agglomerative_clustering, compute_cluster_prototypes  # noqa: PLC0415
-    from utils.data import build_transform, downsample_mask, load_image, load_mask  # noqa: PLC0415
-    return {
-        "build_insid3": build_insid3,
-        "agglomerative_clustering": agglomerative_clustering,
-        "compute_cluster_prototypes": compute_cluster_prototypes,
-        "build_transform": build_transform,
-        "downsample_mask": downsample_mask,
-        "load_image": load_image,
-        "load_mask": load_mask,
-    }
-
-
-@contextlib.contextmanager
-def _cwd(path: Path):
-    old = os.getcwd()
-    os.chdir(path)
-    try:
-        yield
-    finally:
-        os.chdir(old)
-
-
-def build_official_model(*, model_size: str = "large", image_size: int = 1024, svd_components: int = 500,
-                         tau: float = 0.6, merge_threshold: float = 0.2, mask_refiner: str = "crf",
-                         crf_size: int = 640, device: str = "cuda"):
-    """Build the official model with the paper's defaults.
-
-    The official code resolves the DINOv3 weights as ``pretrain/...`` relative to the working
-    directory, so the model is built from inside ``INSID3_ROOT``.
-    """
-    official = _import_official()
-    with _cwd(INSID3_ROOT):
-        model = official["build_insid3"](
-            model_size=model_size, image_size=image_size, svd_components=svd_components, tau=tau,
-            merge_threshold=merge_threshold, mask_refiner=mask_refiner, crf_size=crf_size,
-            resize_to_orig_size=True, device=device,
-        )
-    return model.to(device).eval()
+from src.insid3.model_factory import import_official
 
 
 @dataclass
@@ -111,7 +60,7 @@ class FastINSID3:
 
     def __init__(self, model) -> None:
         self.model = model
-        self.official = _import_official()
+        self.official = import_official()
         self.transform = self.official["build_transform"](model.image_size)
 
     # ------------------------------------------------------------------ inputs
@@ -130,22 +79,14 @@ class FastINSID3:
         fmaps = self.model._extract_features(images.unsqueeze(0))
         return F.normalize(fmaps, p=2, dim=2)
 
-    @torch.no_grad()
     def encode_references(self, images: torch.Tensor, batch_size: int = 8) -> torch.Tensor:
         """(T, 3, S, S) -> (T, C, h, w) debiased reference features."""
-        out = []
-        for i in range(0, images.shape[0], batch_size):
-            fmaps_norm = self._encode(images[i:i + batch_size])
-            out.append(self.model._debias_features(fmaps_norm)[0])
-        return torch.cat(out, dim=0)
+        return self.encode_references_with_norm(images, batch_size)[0]
 
     @torch.no_grad()
     def encode_references_with_norm(self, images: torch.Tensor, batch_size: int = 8):
-        """(T, 3, S, S) -> (debiased, L2-normalised) features, each (T, C, h, w).
-
-        Same batches as ``encode_references``: the debiased output is identical to it. The
-        normalised (not debiased) features are the input of the linear-probe control.
-        """
+        """(T, 3, S, S) -> (debiased, L2-normalised) features, each (T, C, h, w). The normalised (not
+        debiased) features are the input of the linear-probe control."""
         deb, norm = [], []
         for i in range(0, images.shape[0], batch_size):
             fmaps_norm = self._encode(images[i:i + batch_size])
@@ -158,21 +99,37 @@ class FastINSID3:
         return self.official["downsample_mask"](mask.unsqueeze(0).unsqueeze(0), h, w)
 
     @torch.no_grad()
-    def prepare_target(self, image: torch.Tensor, orig_size: tuple[int, int]) -> TargetState:
+    def encode_target(self, image: torch.Tensor, debias: bool = True):
+        """L2-normalised and (with ``debias``) debiased features of a target, each (1, C, h, w)."""
         fmaps_norm = self._encode(image)                     # (1, 1, C, h, w)
-        _, _, c, h, w = fmaps_norm.shape
         feat = fmaps_norm[:, 0]
-        feat_deb = self.model._debias_features(fmaps_norm)[:, 0]
-        # Fine-grained clustering (predict_mask)
+        return feat, self.model._debias_features(fmaps_norm)[:, 0] if debias else None
+
+    @torch.no_grad()
+    def cluster_target(self, image: torch.Tensor, orig_size: tuple[int, int], feat: torch.Tensor,
+                       feat_deb: torch.Tensor) -> TargetState:
+        """Clustering of a target (``predict_mask``) and cluster prototypes in both feature spaces."""
+        _, c, h, w = feat.shape
         feat_flat = feat[0].reshape(c, -1).permute(1, 0)
         labels = self.official["agglomerative_clustering"](feat_flat, self.model.tau).reshape(h, w)
+        return self.target_state(image, orig_size, feat, feat_deb, labels)
+
+    @torch.no_grad()
+    def target_state(self, image: torch.Tensor, orig_size: tuple[int, int], feat: torch.Tensor,
+                     feat_deb: torch.Tensor, labels: torch.Tensor,
+                     protos_orig: torch.Tensor | None = None) -> TargetState:
+        """Target with the given cluster ``labels`` (h, w); ``protos_orig`` may be reused across debiasings."""
+        c = feat.shape[1]
         k = int(labels.max().item()) + 1
-        feat_deb_flat = feat_deb[0].reshape(c, -1).permute(1, 0)
-        protos_deb = self.official["compute_cluster_prototypes"](feat_deb_flat, labels.view(-1), k)
-        # Original-space prototypes (_seed_and_aggregate)
-        protos_orig = self.official["compute_cluster_prototypes"](feat_flat, labels.view(-1), k)
+        prototypes = self.official["compute_cluster_prototypes"]
+        protos_deb = prototypes(feat_deb[0].reshape(c, -1).permute(1, 0), labels.view(-1), k)
+        if protos_orig is None:                              # original space (_seed_and_aggregate)
+            protos_orig = prototypes(feat[0].reshape(c, -1).permute(1, 0), labels.view(-1), k)
         return TargetState(image=image, orig_size=tuple(orig_size), feat=feat, feat_deb=feat_deb, labels=labels,
                            num_clusters=k, protos_deb=protos_deb, protos_orig=protos_orig)
+
+    def prepare_target(self, image: torch.Tensor, orig_size: tuple[int, int]) -> TargetState:
+        return self.cluster_target(image, orig_size, *self.encode_target(image))
 
     @torch.no_grad()
     def nn_index(self, ref_deb: torch.Tensor, target: TargetState) -> torch.Tensor:
@@ -198,8 +155,12 @@ class FastINSID3:
 
     @torch.no_grad()
     def predict_small(self, target: TargetState, refs_deb: torch.Tensor, ref_small: list[torch.Tensor],
-                      nn_idx: list[torch.Tensor]) -> Prediction:
-        """``predict`` with the reference masks already downsampled (``downsample_ref_mask``)."""
+                      nn_idx: list[torch.Tensor], trace: dict | None = None) -> Prediction:
+        """``predict`` with the reference masks already downsampled (``downsample_ref_mask``).
+
+        ``trace``: if given, it receives the intermediate results (forward similarity and mask, votes,
+        candidates, per-cluster ``combined`` score, seed cluster, mask); the computation is the same.
+        """
         s_refs = refs_deb.shape[0]
         _, c, h, w = target.feat_deb.shape
         feat_refs_deb = refs_deb.unsqueeze(0)              # (1, S, C, h, w)
@@ -226,13 +187,20 @@ class FastINSID3:
             rows, cols = best_idx // ws, best_idx % ws
             ref_mask_m = ref_small[m]
             votes += ref_mask_m[rows, cols].to(torch.int32)
-        candidate_mask = forward_mask & (votes >= math.ceil(s_refs / 2))
+        votes_needed = math.ceil(s_refs / 2)
+        candidate_mask = forward_mask & (votes >= votes_needed)
+        if trace is not None:
+            trace.update(sim_fwd=sim_fwd, forward_mask=forward_mask, fallback=forward_fallback, votes=votes,
+                         votes_needed=votes_needed, candidate=candidate_mask, combined=None, seed_id=None,
+                         mask=candidate_mask)
 
         no_score = torch.full((h, w), float("-inf"), device=sim_fwd.device)
         if candidate_mask.sum() == 0:
             return Prediction(mask=candidate_mask, pixel_score=no_score, candidates=0,
                               forward_fallback=forward_fallback)
         mask, combined, seed_id = self._seed_and_aggregate(candidate_mask, target, ref_prototype, h, w)
+        if trace is not None:
+            trace.update(mask=mask, combined=combined, seed_id=seed_id)
         if combined is None:
             return Prediction(mask=mask, pixel_score=no_score, candidates=int(candidate_mask.sum()),
                               forward_fallback=forward_fallback)

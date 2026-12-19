@@ -25,21 +25,19 @@ estimated as ``INSID3._build_positional_basis`` does (a constant image, fp32, SV
 from __future__ import annotations
 
 import contextlib
-import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.insid3 import paths
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
-
-DINOV3_HUB = Path(os.environ.get("DINOV3_HUB", Path.home() / ".cache/torch/hub/facebookresearch_dinov3_main"))
-INSID3_ROOT = Path(os.environ.get("INSID3_ROOT", "/homes/cmininno/tesi/INSID3"))
-PRETRAINED = Path(os.environ.get("INSID3_ENCODER_WEIGHTS", "/work/tesi_cmininno/pretrained"))
 
 _VIT = {"s": dict(embed_dim=384, depth=12, num_heads=6),
         "b": dict(embed_dim=768, depth=12, num_heads=12),
@@ -53,31 +51,17 @@ _META_FILE = {"s": "dinov3_vits16_pretrain_lvd1689m-08c60483.pth",
 @dataclass(frozen=True)
 class EncoderSpec:
     name: str
-    family: str          # dinov3 | surgenetxl | lemonfm
+    family: str          # key of FAMILIES
     size: str            # s | b | l (ViT) or the ConvNeXt stage (s3 | s4)
     stride: int
     channels: int
     weights: Path
+    label: str = ""      # name shown in tables
 
     def describe(self) -> dict:
+        """Part of the run fingerprints: the keys must not change."""
         return {"name": self.name, "family": self.family, "size": self.size, "stride": self.stride,
                 "channels": self.channels, "weights": str(self.weights)}
-
-
-def _specs() -> dict[str, EncoderSpec]:
-    out = {}
-    for s in "sbl":
-        c = _VIT[s]["embed_dim"]
-        out[f"dinov3_{s}"] = EncoderSpec(f"dinov3_{s}", "dinov3", s, 16, c, INSID3_ROOT / "pretrain" / _META_FILE[s])
-        out[f"surgenetxl_{s}"] = EncoderSpec(f"surgenetxl_{s}", "surgenetxl", s, 16, c,
-                                             PRETRAINED / "surgenetxl_dinov3" / f"DINOv3_ViT{s}16_size336_SurgeNetXL.pth")
-    lemon = PRETRAINED / "lemonfm" / "lemonfm.pth"
-    out["lemonfm_s3"] = EncoderSpec("lemonfm_s3", "lemonfm", "s3", 16, 768, lemon)
-    out["lemonfm_s4"] = EncoderSpec("lemonfm_s4", "lemonfm", "s4", 32, 1536, lemon)
-    return out
-
-
-ENCODERS = _specs()
 
 
 # ------------------------------------------------------------------------------- state dicts
@@ -118,20 +102,15 @@ class Encoder(nn.Module):
         for p in self.net.parameters():
             p.requires_grad = False
 
-    def _features(self, x: torch.Tensor) -> torch.Tensor:
-        if self.spec.family == "lemonfm":
-            stop = {"s3": 6, "s4": 8}[self.spec.size]   # features[5] = stage 3, features[7] = stage 4
-            for layer in list(self.net)[:stop]:
-                x = layer(x)
-            return x
-        return self.net.get_intermediate_layers(x, n=1, reshape=True)[0]
+    def features(self, x: torch.Tensor) -> torch.Tensor:
+        return FAMILIES[self.spec.family].features(self.net, self.spec, x)
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor, autocast: bool = True) -> torch.Tensor:
         if autocast and x.is_cuda:
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                return self._features(x)
-        return self._features(x)
+                return self.features(x)
+        return self.features(x)
 
 
 class DenseHub(nn.Module):
@@ -143,17 +122,97 @@ class DenseHub(nn.Module):
         self.enc = encoder
 
     def get_intermediate_layers(self, x, n=1, reshape=True):  # noqa: ARG002
-        return (self.enc._features(x),)
+        return (self.enc.features(x),)
 
 
+# ------------------------------------------------------------------------------- families
 # How the positional basis of the DINOv3 encoders is built; recorded in the calibration fingerprints, so that
 # the calibrations made before 2026-12-13 (basis in eval mode, not the official one) are never selected.
 DINOV3_BASIS = "train_mode_seed0"
+EVAL_BASIS = "eval_mode"
+
+
+def _vit_features(net: nn.Module, spec: EncoderSpec, x: torch.Tensor) -> torch.Tensor:  # noqa: ARG001
+    return net.get_intermediate_layers(x, n=1, reshape=True)[0]
+
+
+def _convnext_features(net: nn.Module, spec: EncoderSpec, x: torch.Tensor) -> torch.Tensor:
+    stop = {"s3": 6, "s4": 8}[spec.size]   # features[5] = stage 3, features[7] = stage 4
+    for layer in list(net)[:stop]:
+        x = layer(x)
+    return x
+
+
+def _build_dinov3(spec: EncoderSpec) -> nn.Module:
+    """As INSID3 (``models/__init__.py``), from the local copy of the hub repository."""
+    return torch.hub.load(str(paths.DINOV3_HUB), _META_HUB[spec.size], source="local", weights=str(spec.weights))
+
+
+def _build_surgenetxl(spec: EncoderSpec) -> nn.Module:
+    root = str(paths.DINOV3_HUB)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from dinov3.models.vision_transformer import DinoVisionTransformer  # noqa: PLC0415
+    net = DinoVisionTransformer(
+        img_size=336, patch_size=16, in_chans=3, ffn_ratio=4.0, qkv_bias=True, proj_bias=True, ffn_bias=True,
+        layerscale_init=1.0e-5, norm_layer="layernorm", ffn_layer="mlp", n_storage_tokens=0, mask_k_bias=False,
+        pos_embed_rope_base=100.0, pos_embed_rope_normalize_coords="separate", pos_embed_rope_rescale_coords=None,
+        pos_embed_rope_dtype="bf16", **_VIT[spec.size])
+    net.load_state_dict(surgenetxl_state_dict(load_checkpoint(spec.weights)), strict=True)
+    return net
+
+
+def _build_lemonfm(spec: EncoderSpec) -> nn.Module:
+    import torchvision  # noqa: PLC0415
+    convnext = torchvision.models.convnext_large()
+    convnext.features.load_state_dict(lemonfm_feature_state_dict(load_checkpoint(spec.weights)), strict=True)
+    return convnext.features
+
+
+@dataclass(frozen=True)
+class Family:
+    """What the encoders of a family share. A new family = one entry of ``FAMILIES``."""
+
+    build: Callable[[EncoderSpec], nn.Module]                                       # network with its weights
+    features: Callable[[nn.Module, EncoderSpec, torch.Tensor], torch.Tensor] = _vit_features   # (B, C, h, w)
+    basis_mode: str = EVAL_BASIS                                                    # see ``official_basis_mode``
+    optimistic_on: tuple[str, ...] = ()     # datasets whose evaluation videos are in the pretraining data
+
+
+FAMILIES = {
+    "dinov3": Family(_build_dinov3, basis_mode=DINOV3_BASIS),
+    "surgenetxl": Family(_build_surgenetxl, optimistic_on=("cholec_seg8k", "dsad")),    # design doc 10.1
+    "lemonfm": Family(_build_lemonfm, features=_convnext_features),
+}
+
+
+def _specs() -> dict[str, EncoderSpec]:
+    meta, xl = paths.INSID3_ROOT / "pretrain", paths.ENCODER_WEIGHTS / "surgenetxl_dinov3"
+    lemon = paths.ENCODER_WEIGHTS / "lemonfm" / "lemonfm.pth"
+    specs = []
+    for s in "sbl":
+        c = _VIT[s]["embed_dim"]
+        specs += [EncoderSpec(f"dinov3_{s}", "dinov3", s, 16, c, meta / _META_FILE[s], f"DINOv3-{s.upper()}"),
+                  EncoderSpec(f"surgenetxl_{s}", "surgenetxl", s, 16, c,
+                              xl / f"DINOv3_ViT{s}16_size336_SurgeNetXL.pth", f"SurgeNetXL-{s.upper()}")]
+    specs += [EncoderSpec("lemonfm_s3", "lemonfm", "s3", 16, 768, lemon, "LemonFM stage 3"),
+              EncoderSpec("lemonfm_s4", "lemonfm", "s4", 32, 1536, lemon, "LemonFM stage 4")]
+    return {spec.name: spec for spec in specs}
+
+
+ENCODERS = _specs()
+
+
+def build_encoder(name: str, device: str = "cuda") -> Encoder:
+    spec = ENCODERS[name]
+    if not spec.weights.exists():
+        raise FileNotFoundError(spec.weights)
+    return Encoder(spec, FAMILIES[spec.family].build(spec)).to(device)
 
 
 def basis_mode(spec: EncoderSpec) -> str:
     """Identifier of the positional basis of an encoder (see ``official_basis_mode``)."""
-    return DINOV3_BASIS if spec.family == "dinov3" else "eval_mode"
+    return FAMILIES[spec.family].basis_mode
 
 
 @contextlib.contextmanager
@@ -166,48 +225,12 @@ def official_basis_mode(encoder: Encoder):
     one: the masks change (jobs 256760, 258505). Reproduced for DINOv3 only: SurgeNetXL has no coordinate
     augmentation, and the ConvNeXt of LemonFM would apply stochastic depth, which is not part of INSID3.
     Seed torch before building the encoder."""
-    train = encoder.spec.family == "dinov3"
-    if train:
+    if basis_mode(encoder.spec) == DINOV3_BASIS:
         encoder.net.train()
     try:
         yield
     finally:
         encoder.net.eval()
-
-
-def _dinov3_module():
-    root = str(DINOV3_HUB)
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    from dinov3.models.vision_transformer import DinoVisionTransformer  # noqa: PLC0415
-    return DinoVisionTransformer
-
-
-def build_encoder(name: str, device: str = "cuda") -> Encoder:
-    spec = ENCODERS[name]
-    if not spec.weights.exists():
-        raise FileNotFoundError(spec.weights)
-    if spec.family == "dinov3":
-        # as INSID3 (models/__init__.py), from the local copy of the hub repository
-        net = torch.hub.load(str(DINOV3_HUB), _META_HUB[spec.size], source="local", weights=str(spec.weights))
-    elif spec.family == "surgenetxl":
-        vit = _dinov3_module()
-        net = vit(img_size=336, patch_size=16, in_chans=3, ffn_ratio=4.0, qkv_bias=True, proj_bias=True,
-                  ffn_bias=True, layerscale_init=1.0e-5, norm_layer="layernorm", ffn_layer="mlp",
-                  n_storage_tokens=0, mask_k_bias=False, pos_embed_rope_base=100.0,
-                  pos_embed_rope_normalize_coords="separate", pos_embed_rope_rescale_coords=None,
-                  pos_embed_rope_dtype="bf16", **_VIT[spec.size])
-        state = load_checkpoint(spec.weights)
-        net.load_state_dict(surgenetxl_state_dict(state), strict=True)
-    elif spec.family == "lemonfm":
-        import torchvision  # noqa: PLC0415
-        convnext = torchvision.models.convnext_large()
-        state = load_checkpoint(spec.weights)
-        convnext.features.load_state_dict(lemonfm_feature_state_dict(state), strict=True)
-        net = convnext.features
-    else:
-        raise ValueError(spec.family)
-    return Encoder(spec, net).to(device)
 
 
 # ------------------------------------------------------------------------------- INSID3 steps

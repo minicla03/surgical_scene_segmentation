@@ -12,15 +12,14 @@
 #
 # Golden outputs of the INSID3 pipeline, to prove that a code change leaves the results identical.
 # Run it on the old and on the new code, then compare the two output trees with checks/compare_golden.py.
-#   sbatch scripts/insid3/checks/golden.sh REPO OUT PART      (PART: dsad | cholec | sar | coco | latency)
+#   sbatch scripts/insid3/checks/golden.sh REPO OUT PART      (PART: dsad | cholec | sar | coco | cocoval | latency)
 set -eo pipefail
-REPO=$1; OUT=$2; PART=$3
-PY=/work/tesi_cmininno/envs/insid3/bin/python
-unset VIRTUAL_ENV
-export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH
-export CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONUNBUFFERED=1
-export MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=16777216
-cd "$REPO"
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/../slurm/env.sh"
+use_insid3
+bound_malloc
+CODE=$1; OUT=$2; PART=$3        # CODE: the worktree under test, not necessarily the one of this script
+cd "$CODE"
 nvidia-smi -L
 MANIFESTS=/work/tesi_cmininno/insid3/manifests_n5
 
@@ -38,9 +37,11 @@ sar)    run dataset=sarrarp50 split=official ;;
 coco)
     for enc in dinov3_l surgenetxl_s lemonfm_s4; do
         $PY insid3_calibrate.py encoder=$enc limit=100 check_official=5 tag=golden out_root="$OUT/calibration"
-    done
-    for enc in dinov3_l surgenetxl_s; do    # one fold of four: no summary, exit 0
-        $PY insid3_coco_eval.py encoder=$enc "folds=[0]" episodes=100 check_official=5 out_root="$OUT/coco_val"
+    done ;;
+cocoval)
+    for enc in dinov3_l surgenetxl_s; do    # one fold of four: exits with 3 (incomplete), as it should
+        $PY insid3_coco_eval.py encoder=$enc "folds=[0]" episodes=100 check_official=5 out_root="$OUT/coco_val" \
+            || [ $? -eq 3 ]
     done ;;
 latency)    # pipelines compared with Runner.process_target; the times themselves are not comparable
     $PY benchmark_insid3.py run_dir="$OUT/latency" n_frames=4 n_warmup=1 n_iters=4 "n_list=[1,4]" \
@@ -49,8 +50,8 @@ latency)    # pipelines compared with Runner.process_target; the times themselve
         wandb.enabled=false ;;
 *) echo "unknown part $PART"; exit 2 ;;
 esac
-if [ -d "$OUT/runs" ] && [[ $PART == dsad || $PART == cholec || $PART == sar ]]; then
-    case $PART in dsad) P="dsad_*";; cholec) P="cholec_*";; sar) P="sarrarp50_*";; esac
+case $PART in dsad) P="dsad_*";; cholec) P="cholec_*";; sar) P="sarrarp50_*";; *) P="";; esac
+if [ -n "$P" ]; then
     for d in "$OUT"/runs/$P/*/; do
         $PY scripts/insid3/evaluate.py "$d" --no-wandb --manifest-dir $MANIFESTS --device cpu
     done

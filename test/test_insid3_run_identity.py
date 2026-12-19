@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 
 import numpy as np
@@ -23,6 +24,7 @@ def test_fingerprint_id_value_of_the_old_code():
     assert fingerprint_id({"b": [1, 2.5, None], "a": {"x": "y"}}) == "de1d1916aa08c248"
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="no git on the compute nodes")
 def test_git_commit_reads_a_worktree():
     head = subprocess.check_output(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True).strip()
     assert git_commit(REPO_ROOT) == head

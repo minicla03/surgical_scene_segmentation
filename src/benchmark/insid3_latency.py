@@ -36,10 +36,9 @@ import numpy as np
 import torch
 from PIL import Image
 
-from src.insid3.compose import compose_binary_probes, compose_insid3, empty_map
-from src.insid3.fast import TargetState
-from src.insid3.probe import probe_logits
-from src.insid3.runner import METHODS, Cell, frame_budget_refs
+from src.insid3.compose import compose_insid3, empty_map
+from src.insid3.encoders import ENCODERS
+from src.insid3.protocols import METHODS, PROBE, Cell, protocol
 
 STAGES = ("pre", "encode", "cluster", "match", "refine", "compose")
 
@@ -81,7 +80,7 @@ class Insid3CellPipeline:
 
     ``runner`` is a ``src.insid3.runner.Runner`` whose references are already encoded
     (``encode_references``) and, for the probe, whose probes are fitted (``fit_probes``).
-    ``method`` is one of ``runner.METHODS``: insid3_bilinear, insid3_crf, probe.
+    ``method`` is one of ``protocols.METHODS``: insid3_bilinear, insid3_crf, probe.
     """
 
     def __init__(self, runner, cell: Cell, method: str) -> None:
@@ -92,10 +91,11 @@ class Insid3CellPipeline:
         self.cell = cell
         self.method = method
         self.background = runner.background
+        self.protocol = protocol(cell.protocol)
         self.queries = runner.queries[cell]                      # {class: reference ids}
-        if method == "probe":
+        if method == PROBE:
             self.refiner = None
-            self.probes = self._cell_probes()
+            self.probes = self.protocol.cell_probes(runner.probes, cell, self.queries)
         else:
             self.refiner = method.removeprefix("insid3_")
             # reference-side state of the cell, fixed in deployment: built once, not timed
@@ -105,38 +105,11 @@ class Insid3CellPipeline:
                                      [runner.small_mask(f, cls) for f in refs], refs)
                                for cls, refs in self.queries.items()}
 
-    def _cell_probes(self):
-        p = self.runner.probes
-        if self.cell.protocol == "per_class":
-            return {cls: p[f"{self.cell.key()}/c{cls}"] for cls in self.queries}
-        return p.get(self.cell.key())
-
     @property
     def num_references(self) -> int:
-        if self.cell.protocol == "frame_budget":
-            return len(frame_budget_refs(self.runner.manifest, self.cell))
-        return len({f for refs in self.queries.values() for f in refs})
+        return len(self.protocol.reference_frames(self.runner.manifest, self.cell, self.queries))
 
     # ------------------------------------------------------------------ stages
-    def _encode(self, image: torch.Tensor, debias: bool):
-        fmaps_norm = self.fast._encode(image)                     # (1, 1, C, h, w)
-        feat = fmaps_norm[:, 0]
-        feat_deb = self.fast.model._debias_features(fmaps_norm)[:, 0] if debias else None
-        return feat, feat_deb
-
-    def _cluster(self, image, orig, feat, feat_deb) -> TargetState:
-        """Second half of ``FastINSID3.prepare_target``, same calls in the same order."""
-        official = self.fast.official
-        _, c, h, w = feat.shape
-        feat_flat = feat[0].reshape(c, -1).permute(1, 0)
-        labels = official["agglomerative_clustering"](feat_flat, self.fast.model.tau).reshape(h, w)
-        k = int(labels.max().item()) + 1
-        feat_deb_flat = feat_deb[0].reshape(c, -1).permute(1, 0)
-        protos_deb = official["compute_cluster_prototypes"](feat_deb_flat, labels.view(-1), k)
-        protos_orig = official["compute_cluster_prototypes"](feat_flat, labels.view(-1), k)
-        return TargetState(image=image, orig_size=tuple(orig), feat=feat, feat_deb=feat_deb, labels=labels,
-                           num_clusters=k, protos_deb=protos_deb, protos_orig=protos_orig)
-
     @torch.no_grad()
     def __call__(self, frame: np.ndarray, timer=None) -> tuple[np.ndarray, dict]:
         """Returns the label map and per-frame info (number of clusters)."""
@@ -146,12 +119,12 @@ class Insid3CellPipeline:
         image, orig = fast.load_image(Image.fromarray(frame))
         native = tuple(orig)
         timer.mark("pre")
-        if self.method == "probe":
+        if self.method == PROBE:
             return self._probe(image, native, timer)
 
-        feat, feat_deb = self._encode(image, debias=True)
+        feat, feat_deb = fast.encode_target(image)
         timer.mark("encode")
-        state = self._cluster(image, orig, feat, feat_deb)
+        state = fast.cluster_target(image, orig, feat, feat_deb)
         timer.mark("cluster")
         nn = {f: fast.nn_index(self.runner.ref_deb[i], state) for f, i in self.ref_index.items()}
         preds = {cls: fast.predict_small(state, deb, small, [nn[f] for f in refs])
@@ -168,22 +141,11 @@ class Insid3CellPipeline:
         return out, {"num_clusters": state.num_clusters}
 
     def _probe(self, image, native, timer) -> tuple[np.ndarray, dict]:
-        feat, _ = self._encode(image, debias=False)
+        feat, _ = self.fast.encode_target(image, debias=False)
         timer.mark("encode")
-        device = self.fast.model.device
-        if self.cell.protocol == "per_class":
-            probs = {cls: torch.sigmoid(probe_logits(fit, feat, native)[0]) for cls, fit in self.probes.items()}
-            timer.mark("match")
-            cmap = compose_binary_probes(probs, self.background) if probs else empty_map(native, self.background, device)
-        else:
-            fit = self.probes
-            if fit is None:
-                timer.mark("match")
-                cmap = empty_map(native, self.background, device)
-            else:
-                logits = probe_logits(fit, feat, native)
-                timer.mark("match")
-                cmap = torch.tensor(fit.classes, device=device)[logits.argmax(dim=0)]
+        scores = self.protocol.probe_scores(self.probes, feat, native)
+        timer.mark("match")
+        cmap = self.protocol.probe_compose(self.probes, scores, self.background, native, self.fast.model.device)
         out = cmap.to(torch.uint8).cpu().numpy()
         timer.mark("compose")
         return out, {"num_clusters": None}
@@ -267,18 +229,11 @@ def select_frames(target_ids: Sequence[str], n: int) -> list[int]:
     return sorted({int(round(x)) for x in np.linspace(0, len(target_ids) - 1, n)})
 
 
-ENCODER_LABELS = {"dinov3_s": "DINOv3-S", "dinov3_b": "DINOv3-B", "dinov3_l": "DINOv3-L",
-                  "surgenetxl_s": "SurgeNetXL-S", "surgenetxl_b": "SurgeNetXL-B", "surgenetxl_l": "SurgeNetXL-L",
-                  "lemonfm_s3": "LemonFM stage 3", "lemonfm_s4": "LemonFM stage 4"}
-
-
 def label(cell: Cell, method: str, encoder: str | None = None) -> str:
     """Row label; ``encoder`` None = the official DINOv3-L build (labels of job 251840)."""
-    enc = "DINOv3-L" if encoder is None else ENCODER_LABELS.get(encoder, encoder)
-    if encoder is not None:
-        enc += " (study build)" if encoder == "dinov3_l" else ""
-    proto = {"per_class": "per-class", "frame_budget": "frame-budget"}[cell.protocol]
-    if method == "probe":
+    enc = ENCODERS[encoder or "dinov3_l"].label + (" (study build)" if encoder == "dinov3_l" else "")
+    proto = protocol(cell.protocol).label
+    if method == PROBE:
         return f"Linear probe {enc} {proto} (N={cell.n})"
     refiner = method.removeprefix("insid3_")
     return f"INSID3 {enc} {proto} N={cell.n} {refiner}"

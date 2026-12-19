@@ -42,7 +42,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-COCO_ROOT = Path("/work/tesi_cmininno/insid3_data/COCO2014")
+from src.insid3 import encoders as E
+from src.insid3.params import PAPER_CELL, rank_of_fraction
+from src.insid3.paths import COCO_ROOT
+
 N_CLASSES = 80
 
 
@@ -53,11 +56,27 @@ class Grid:
     s_fracs: tuple[float, ...] = (0.0, 0.2, 0.4, 500 / 1024, 0.6, 0.8)
     alphas: tuple[float, ...] = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4)
 
-    def ranks(self, max_rank: int) -> tuple[int, ...]:
-        """Debiasing ranks (ordered like ``s_fracs``) as fractions of ``max_rank``, the number of columns of
-        the positional basis: min(channels, patches) of the constant image. It is the channel count for every
-        ViT/16 and LemonFM stage 3 at 1024 (4096 patches); LemonFM stage 4 has 1536 channels but 1024 patches."""
-        return tuple(int(round(f * max_rank)) for f in self.s_fracs)
+    @classmethod
+    def from_dict(cls, d: dict) -> "Grid":
+        """Inverse of ``describe``."""
+        return cls(taus=tuple(d["taus"]), s_fracs=tuple(d["s_fracs"]), alphas=tuple(d["alphas"]))
+
+    @classmethod
+    def of_cells(cls, cells) -> "Grid":
+        """Smallest grid that holds the given cells (``{"tau", "s_frac", "alpha"}``)."""
+        return cls(*(tuple(sorted({c[k] for c in cells})) for k in ("tau", "s_frac", "alpha")))
+
+    def cell(self, index) -> dict[str, float]:
+        ti, si, ai = index
+        return {"tau": self.taus[ti], "s_frac": self.s_fracs[si], "alpha": self.alphas[ai]}
+
+    def index(self, cell: dict[str, float]) -> tuple[int, int, int]:
+        return self.taus.index(cell["tau"]), self.s_fracs.index(cell["s_frac"]), self.alphas.index(cell["alpha"])
+
+    def ranks(self, columns: int) -> tuple[int, ...]:
+        """Debiasing ranks, ordered like ``s_fracs``, as fractions of the ``columns`` of the positional basis
+        (``params.basis_columns``)."""
+        return tuple(rank_of_fraction(f, columns) for f in self.s_fracs)
 
     def shape(self) -> tuple[int, int, int]:
         return len(self.taus), len(self.s_fracs), len(self.alphas)
@@ -169,7 +188,6 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
     (``_finalize_mask`` with ``mask_refiner='crf'``: bilinear to the CRF size, CRF, bilinear to
     ``image_size``), the paper's pipeline (Sec. 4); the model must be built with ``crf_size``.
     """
-    from src.insid3.fast import TargetState  # noqa: PLC0415
     model = fast.model
     size = model.image_size
     ref, _ = fast.load_image(ref_img)
@@ -179,9 +197,8 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
     feat = fmaps_norm[:, 1]
     feat_flat = feat[0].reshape(c, -1).permute(1, 0)
     labels_t = [lab.reshape(h, w) for lab in cluster_labels_multi(feat_flat, grid.taus)]
-    ks = [int(lab.max().item()) + 1 for lab in labels_t]
-    compute_protos = fast.official["compute_cluster_prototypes"]
-    protos_orig = [compute_protos(feat_flat, lab.view(-1), k) for lab, k in zip(labels_t, ks)]
+    protos_orig = [None] * len(labels_t)                       # do not depend on the debiasing: kept across ranks
+    ks = np.zeros(len(labels_t), dtype=np.int32)
 
     full_ref = fast.load_mask(torch.from_numpy(ref_mask))[0]
     ref_small = fast.downsample_ref_mask(full_ref, h, w)
@@ -201,11 +218,9 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
         model.positional_basis = full_basis[:, :rank].contiguous()
         deb = model._debias_features(fmaps_norm)
         ref_deb, feat_deb = deb[0, :1], deb[:, 1]
-        feat_deb_flat = feat_deb[0].reshape(c, -1).permute(1, 0)
-        for ti, (lab, k) in enumerate(zip(labels_t, ks)):
-            state = TargetState(image=tgt, orig_size=tuple(orig), feat=feat, feat_deb=feat_deb, labels=lab,
-                                num_clusters=k, protos_deb=compute_protos(feat_deb_flat, lab.view(-1), k),
-                                protos_orig=protos_orig[ti])
+        for ti, lab in enumerate(labels_t):
+            state = fast.target_state(tgt, orig, feat, feat_deb, lab, protos_orig[ti])
+            protos_orig[ti], ks[ti] = state.protos_orig, state.num_clusters
             nn_idx = fast.nn_index(ref_deb[0], state)
             pred = fast.predict_small(state, ref_deb, [ref_small], [nn_idx])
             cand[si], fallback[si] = pred.candidates, int(pred.forward_fallback)
@@ -223,7 +238,7 @@ def run_episode(fast, full_basis: torch.Tensor, grid: Grid, ref_img, ref_mask: n
                     up = fast.finalize(small, state, "crf")
                     i = int((up & gt).sum())
                     crf[j] = (i, int(up.sum()) + gt_area - i)
-    return EpisodeResult(inter, union, np.array(ks, dtype=np.int32), cand, fallback,
+    return EpisodeResult(inter, union, ks, cand, fallback,
                          crf=crf if crf_index else None)
 
 
@@ -253,10 +268,7 @@ def class_miou(inter: np.ndarray, union: np.ndarray, class_ids: np.ndarray, clas
 
 def select(inter, union, class_ids, folds, grid: Grid) -> dict:
     """Best cell over all folds, and the k-fold cross-validated estimate."""
-    def cell(idx):
-        ti, si, ai = idx
-        return {"tau": grid.taus[ti], "s_frac": grid.s_fracs[si], "alpha": grid.alphas[ai]}
-
+    cell = grid.cell
     all_classes = sorted(c for f in folds for c in f)
     pooled = class_miou(inter, union, class_ids, all_classes)
     best = np.unravel_index(int(np.argmax(pooled)), pooled.shape)
@@ -277,18 +289,30 @@ def select(inter, union, class_ids, folds, grid: Grid) -> dict:
 
 
 def paper_cell(grid: Grid) -> tuple[int, int, int]:
-    """Index of the paper's defaults (tau 0.6, s = 500 / 1024, alpha 0.2) in the grid."""
-    return (grid.taus.index(0.6), grid.s_fracs.index(500 / 1024), grid.alphas.index(0.2))
+    """Index of the paper's defaults in the grid."""
+    return grid.index(PAPER_CELL)
 
 
-def save_json(path: Path, obj) -> None:
-    Path(path).write_text(json.dumps(obj, indent=1))
+# ------------------------------------------------------------------------------- files
+def chunk_file(run_dir: Path, start: int) -> Path:
+    return Path(run_dir) / "chunks" / f"chunk_{start:05d}.npz"
+
+
+def load_counts(run_dir: Path, episodes: list[dict], chunk: int = 50) -> tuple[np.ndarray, np.ndarray]:
+    """``inter`` / ``union`` (E, T, S, A) of a calibration run, in the order of ``episodes``."""
+    inter, union = [], []
+    for start in range(0, len(episodes), chunk):
+        with np.load(chunk_file(run_dir, start)) as d:
+            if list(d["episode_ids"]) != [e["id"] for e in episodes[start:start + chunk]]:
+                raise RuntimeError(f"{run_dir}: chunk {start} holds other episodes")
+            inter.append(d["inter"])
+            union.append(d["union"])
+    return np.concatenate(inter), np.concatenate(union)
 
 
 def finished_calibration(calib_root: Path, encoder: str, grid_name: str) -> Path:
     """The finished calibration run of ``encoder`` on grid ``grid_name`` (exactly one). Runs whose positional
     basis is not the official one (DINOv3 before 2026-12-13) are ignored."""
-    from src.insid3 import encoders as E  # noqa: PLC0415
     want, basis = GRIDS[grid_name].describe(), E.basis_mode(E.ENCODERS[encoder])
     runs = []
     for d in sorted((Path(calib_root) / encoder).glob("*")):
@@ -301,30 +325,3 @@ def finished_calibration(calib_root: Path, encoder: str, grid_name: str) -> Path
         raise RuntimeError(f"{encoder}: {len(runs)} finished calibrations on grid {grid_name} "
                            f"with basis {basis}: {runs}")
     return runs[0]
-
-
-def build_model(encoder_name: str, image_size: int = 1024, device: str = "cuda", crf_size: int | None = None):
-    """Official ``INSID3`` object around one of the study's encoders, bilinear upsampling, masks at
-    ``image_size`` (``resize_to_orig_size=False``, as the official evaluation). The positional basis is
-    built by the official code with all its columns (``svd_components = C``, at most min(C, patches)): the
-    grid slices it. With ``crf_size`` the official CRF is also initialised (as the constructor does for
-    ``mask_refiner='crf'``), while ``mask_refiner`` stays ``bilinear``: ``predict_mask`` is unchanged and
-    ``FastINSID3.finalize(..., 'crf')`` gives the CRF masks. Torch is seeded with 0, the seed of the
-    campaign: the official DINOv3 basis depends on it (``encoders.official_basis_mode``)."""
-    from src.insid3 import encoders as E  # noqa: PLC0415
-    from src.insid3.fast import _import_official  # noqa: PLC0415
-    _import_official()                                   # puts INSID3 on sys.path
-    from models.insid3 import INSID3  # noqa: PLC0415
-    torch.manual_seed(0)
-    enc = E.build_encoder(encoder_name, device=device)
-    with E.official_basis_mode(enc):
-        model = INSID3(encoder=E.DenseHub(enc), image_size=image_size, svd_components=enc.spec.channels,
-                       mask_refiner="bilinear", resize_to_orig_size=False, device=device)
-    if crf_size is not None:
-        from utils.refinement import init_crf  # noqa: PLC0415
-        model.crf_size = int(crf_size)
-        model._crf_size = (model.crf_size, model.crf_size)
-        model._crf, model._crf_band_px, model._crf_p_core = init_crf(model.crf_size, device)
-    for p in model.parameters():
-        p.requires_grad = False
-    return model.to(device).eval()

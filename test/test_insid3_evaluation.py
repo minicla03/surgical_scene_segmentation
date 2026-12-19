@@ -9,8 +9,10 @@ import torch
 from omegaconf import OmegaConf
 
 from src.insid3.evaluation import (correct_empty, evaluate_run, image_confusion, paper_iou, per_class_counts,
-                                   qualitative_frames, wandb_run_id)
-from src.insid3.runner import METHODS, atomic_save_npz, target_file
+                                   qualitative_frames)
+from src.insid3.bookkeeping import atomic_save_npz
+from src.insid3.protocols import METHODS
+from src.insid3.run_identity import target_file
 
 CLASSES = ["background", "a", "b", "excl"]
 BCFG = OmegaConf.create({"evaluation": {"metrics": {
@@ -45,11 +47,6 @@ def test_qualitative_frames_fixed_and_per_group():
     q = qualitative_frames(ids, groups, per_group=2)
     assert len(q) == 6 and q == qualitative_frames(list(reversed(ids)), list(reversed(groups)), per_group=2)
     assert {x.split("/")[0] for x in q} == {"v0", "v1", "v2"}
-
-
-def test_wandb_run_id_is_safe():
-    rid = wandb_run_id("dsad_official_test", "per_class/d0/n16", "insid3", "0123456789abcdef")
-    assert all(ch.isalnum() or ch in "-_" for ch in rid) and "n16" in rid
 
 
 def _fake_run(tmp_path, n_frames=4, size=(8, 8), seed=0, metric_size=None, conflicts_all=False):

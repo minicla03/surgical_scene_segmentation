@@ -11,8 +11,9 @@
 # Executes a notebook in place with the tesi_venv kernel (CPU only).
 #   sbatch --job-name=insid3-notebook-<what> scripts/insid3/execute_notebook.sh NOTEBOOK [OUTPUT]
 set -eo pipefail
-source /homes/cmininno/tesi/tesi_venv/bin/activate
-cd /homes/cmininno/tesi/sss-insid3
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/slurm/env.sh"
+source "$TESI_VENV/bin/activate"
 NB="$1"; OUT="${2:-$1}"
 jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=3000 --ExecutePreprocessor.kernel_name=python3 \
     --output "$(basename "$OUT")" --output-dir "$(dirname "$OUT")" "$NB"

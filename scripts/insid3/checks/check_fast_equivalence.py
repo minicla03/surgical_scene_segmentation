@@ -23,44 +23,33 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from hydra import compose, initialize_config_dir
-from hydra.utils import instantiate
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from src.datasets.split_config import create_split_kwargs  # noqa: E402
-from src.datasets.validation import _load_raw_sample, compute_sample_counts, get_class_names  # noqa: E402
-from src.insid3.fast import FastINSID3, TargetState, build_official_model  # noqa: E402
+from src.datasets.validation import compute_sample_counts  # noqa: E402
+from src.insid3.context import BenchmarkContext  # noqa: E402
+from src.insid3.fast import FastINSID3  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
 
 MIN_AREA = 0.0005  # decided min_area (design doc 5.2)
 
 
-def _dataset_and_split(name: str, fold: int | None):
-    with initialize_config_dir(version_base=None, config_dir=str(ROOT / "configs")):
-        cfg = compose(config_name="config", overrides=[f"dataset=baseline/{name}", f"training=baseline/{name}"])
-    dataset = instantiate(cfg.data.dataset)
-    train, _val, test = dataset.create_split(**create_split_kwargs(cfg.data.split, int(cfg.experiment.seed), fold))
-    excluded = set(cfg.data.get("excluded_classes") or [])
-    return dataset, [int(i) for i in train.indices], [int(i) for i in test.indices], excluded
-
-
-def _cases(dataset, train_idx, test_idx, excluded, shots, per_combo, rng):
-    names = get_class_names(dataset)
+def _cases(context: BenchmarkContext, shots, per_combo, rng):
+    train_idx, test_idx = context.subsets["train"], context.subsets["test"]
     # a random subset keeps mask reading short (reading every SAR-RARP50 mask takes about an hour)
     train_idx = [int(i) for i in rng.choice(train_idx, size=min(1500, len(train_idx)), replace=False)]
     test_idx = [int(i) for i in rng.choice(test_idx, size=min(400, len(test_idx)), replace=False)]
-    counts = compute_sample_counts(dataset, sorted(set(train_idx) | set(test_idx)))
+    counts = compute_sample_counts(context.dataset, sorted(set(train_idx) | set(test_idx)))
 
     def area(i, c):
         pixels, ignored = counts[i]
         return pixels[c] / (pixels.sum() + ignored)
 
     cases = []
-    for c, name in enumerate(names):
-        if name in excluded or "background" in name.lower():
-            continue
+    for name in context.evaluable:
+        c = context.class_ids[name]
         pool = [i for i in train_idx if area(i, c) >= MIN_AREA]
         with_c = [i for i in test_idx if area(i, c) > 0]
         without_c = [i for i in test_idx if area(i, c) == 0]
@@ -82,14 +71,14 @@ def _iou(pred: torch.Tensor, gt: torch.Tensor) -> float:
     return float("nan") if union == 0 else inter / union
 
 
-def run_case(fast: FastINSID3, dataset, case, refiner: str) -> dict:
+def run_case(fast: FastINSID3, context: BenchmarkContext, case, refiner: str) -> dict:
     model = fast.model
-    tgt_sample = _load_raw_sample(dataset, case["target"])
+    tgt_sample = context.sample(case["target"])
     tgt_img, orig = fast.load_image(Image.fromarray(tgt_sample["image"]))
     gt = torch.from_numpy(tgt_sample["mask"] == case["class_id"]).to(model.device)
     ref_imgs, ref_masks = [], []
     for r in case["refs"]:
-        s = _load_raw_sample(dataset, r)
+        s = context.sample(r)
         ref_imgs.append(fast.load_image(Image.fromarray(s["image"]))[0])
         ref_masks.append(fast.load_mask(torch.from_numpy(s["mask"] == case["class_id"])))
     ref_imgs, ref_masks = torch.cat(ref_imgs), torch.cat(ref_masks)   # (S,3,S,S), (S,S,S)
@@ -108,7 +97,7 @@ def run_case(fast: FastINSID3, dataset, case, refiner: str) -> dict:
     deb = model._debias_features(joint)
     s_refs = ref_imgs.shape[0]
     state = fast.prepare_target(tgt_img, orig)
-    joint_state = _state_from(fast, state, joint[:, s_refs], deb[:, s_refs])
+    joint_state = fast.cluster_target(tgt_img, orig, joint[:, s_refs], deb[:, s_refs])
     refs_deb_joint = deb[0, :s_refs]
     p = fast.predict(joint_state, refs_deb_joint, ref_masks,
                      [fast.nn_index(refs_deb_joint[i], joint_state) for i in range(s_refs)])
@@ -133,20 +122,6 @@ def run_case(fast: FastINSID3, dataset, case, refiner: str) -> dict:
     return out
 
 
-def _state_from(fast: FastINSID3, base: TargetState, feat, feat_deb) -> TargetState:
-    """Target state recomputed from given features (the joint-batch ones)."""
-    official = fast.official
-    _, c, h, w = feat.shape
-    flat = feat[0].reshape(c, -1).permute(1, 0)
-    labels = official["agglomerative_clustering"](flat, fast.model.tau).reshape(h, w)
-    k = int(labels.max().item()) + 1
-    deb_flat = feat_deb[0].reshape(c, -1).permute(1, 0)
-    return TargetState(image=base.image, orig_size=base.orig_size, feat=feat, feat_deb=feat_deb, labels=labels,
-                       num_clusters=k,
-                       protos_deb=official["compute_cluster_prototypes"](deb_flat, labels.view(-1), k),
-                       protos_orig=official["compute_cluster_prototypes"](flat, labels.view(-1), k))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shots", type=int, nargs="+", default=[1, 4, 16])
@@ -156,17 +131,17 @@ def main() -> None:
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
-    model = build_official_model(mask_refiner="crf")
+    model = build_model()
     fast = FastINSID3(model)
     rng = np.random.RandomState(args.seed)
     results = []
-    for name, fold in (("cholec_seg8k", 0), ("sarrarp50", None)):
-        dataset, train_idx, test_idx, excluded = _dataset_and_split(name, fold)
-        cases = _cases(dataset, train_idx, test_idx, excluded, args.shots, args.per_combo, rng)
+    for name, split in (("cholec_seg8k", "fold0"), ("sarrarp50", "official")):
+        context = BenchmarkContext.load(name, split)
+        cases = _cases(context, args.shots, args.per_combo, rng)
         print(f"[{name}] {len(cases)} cases", flush=True)
         for case in cases:
             for refiner in ("bilinear", "crf"):
-                r = run_case(fast, dataset, case, refiner)
+                r = run_case(fast, context, case, refiner)
                 results.append({"dataset": name, **case, "refiner": refiner, **r})
         print(f"[{name}] done", flush=True)
 

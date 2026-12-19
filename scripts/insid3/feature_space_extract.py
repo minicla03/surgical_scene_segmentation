@@ -30,6 +30,11 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from src.insid3.context import BenchmarkContext  # noqa: E402
+from src.insid3.fast import FastINSID3  # noqa: E402
+from src.insid3.masks import resize_labels, valid_mask  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
+
 
 class CLSAttention:
     """Wraps ``compute_attention`` of a DINOv3 attention module to keep the CLS row of the attention."""
@@ -58,11 +63,8 @@ class CLSAttention:
 
 def patch_labels(mask: np.ndarray, size: int, grid: int, k: int, excluded: set[int]):
     """Majority class and its share in every patch (mask resized to ``size`` by nearest, like INSID3)."""
-    m = torch.from_numpy(np.asarray(mask).astype(np.int64))
-    up = F.interpolate(m[None, None].float(), size=(size, size), mode="nearest")[0, 0].long()
-    valid = (up >= 0) & (up < k)
-    for c in excluded:
-        valid &= up != c
+    up = resize_labels(torch.from_numpy(np.asarray(mask).astype(np.int64)), (size, size))
+    valid = valid_mask(up, k, excluded)
     onehot = F.one_hot(up.clamp(0, k - 1), k).permute(2, 0, 1).float() * valid[None]
     share = F.avg_pool2d(onehot[None], size // grid)[0]          # (k, grid, grid)
     purity, label = share.max(0)
@@ -87,24 +89,11 @@ def stratified_frames(ids: list[str], groups: list[str], n: int, seed: int) -> l
 
 
 @torch.no_grad()
-def extract(dataset_name: str, split: str, eval_split: str, args, fast, attn: CLSAttention):
-    from hydra.utils import instantiate  # noqa: PLC0415
-    from insid3_experiment import benchmark_cfg  # noqa: PLC0415
-    from src.datasets.split_config import create_split_kwargs  # noqa: PLC0415
-    from src.datasets.validation import _load_raw_sample, get_class_names  # noqa: PLC0415
-    from src.insid3.references import frame_identity  # noqa: PLC0415
-
-    bcfg = benchmark_cfg(dataset_name)
-    dataset = instantiate(bcfg.data.dataset)
-    class_names = get_class_names(dataset)
-    excluded = {class_names.index(n) for n in (bcfg.data.get("excluded_classes") or [])}
-    fold = None if split == "official" else int(split.removeprefix("fold"))
-    train, val, test = dataset.create_split(**create_split_kwargs(bcfg.data.split, int(bcfg.experiment.seed),
-                                                                  fold_index=fold))
-    indices = sorted(int(i) for i in {"val": val, "test": test}[eval_split].indices)
-    idents = [frame_identity(dataset_name, dataset.samples[i]) for i in indices]
-    order = sorted(range(len(indices)), key=lambda j: idents[j][0])
-    indices, idents = [indices[j] for j in order], [idents[j] for j in order]
+def extract(dataset_name: str, split: str, eval_split: str, args, fast: FastINSID3, attn: CLSAttention):
+    context = BenchmarkContext.load(dataset_name, split)
+    class_names, excluded = context.class_names, context.excluded
+    indices = context.by_frame_id(context.evaluated_indices(eval_split))
+    idents = [context.identity(i) for i in indices]
     chosen = stratified_frames([x[0] for x in idents], [x[1] for x in idents], args.frames, args.seed)
     rng = np.random.default_rng(args.seed)
 
@@ -117,11 +106,9 @@ def extract(dataset_name: str, split: str, eval_split: str, args, fast, attn: CL
     for fi, j in enumerate(chosen):
         idx = indices[j]
         frame_id, group = idents[j][0], idents[j][1]
-        s = _load_raw_sample(dataset, idx)
+        s = context.sample(idx)
         image, orig = fast.load_image(Image.fromarray(s["image"]))
-        fmaps = fast._encode(image)                                     # (1, 1, C, h, w), L2-normalised
-        deb = model._debias_features(fmaps)[0, 0].float()               # (C, h, w)
-        raw = fmaps[0, 0].float()
+        raw, deb = (x[0].float() for x in fast.encode_target(image))    # (C, h, w), L2-normalised
         c, h, w = raw.shape
         pos = (basis.T @ raw.reshape(c, -1)).pow(2).sum(0).reshape(h, w)   # energy in the positional subspace
         label, purity = patch_labels(s["mask"], size, h, k, excluded)
@@ -192,11 +179,8 @@ def main():
     ap.add_argument("--max-side", type=int, default=640)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    from src.insid3 import fast as fast_mod  # noqa: PLC0415
-    # paper configuration of the INSID3 runs (configs/insid3/experiment.yaml)
-    model = fast_mod.build_official_model(model_size="large", image_size=1024, svd_components=500, tau=0.6,
-                                          merge_threshold=0.2, mask_refiner="crf", crf_size=640)
-    fast = fast_mod.FastINSID3(model)
+    model = build_model()             # paper configuration, as in the INSID3 runs
+    fast = FastINSID3(model)
     attn = CLSAttention(model.encoder.blocks[-1].attn)
     for spec in args.datasets:
         name, split = spec.split(":")

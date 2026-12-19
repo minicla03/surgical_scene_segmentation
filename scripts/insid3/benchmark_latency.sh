@@ -22,11 +22,11 @@
 #   sbatch scripts/insid3/benchmark_latency.sh n_iters=20 n_list=[4]   # overrides of latency_insid3.yaml (phase 3)
 #   WANDB=0 sbatch ...                                                 # no W&B
 #
-# Results: sss-insid3/docs/benchmark/latency_<jobid>/results{,_insid3}.{csv,md}, results.json
+# Results: docs/benchmark/latency_<jobid>/results{,_insid3}.{csv,md}, results.json
 
 set -e
-REPO=/homes/cmininno/tesi/sss-insid3
-cd "$REPO"
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/slurm/env.sh"
 RUN_DIR="docs/benchmark/latency_${SLURM_JOB_ID:-local}"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}"
 export PYTHONUNBUFFERED=1
@@ -40,7 +40,7 @@ echo "Other jobs on this node:"; squeue -w "${SLURMD_NODENAME}" -h -o "%i %u %j 
 if [[ "${BASELINES:-1}" == "1" ]]; then
     echo "===== Phase 1: tesi_venv (U-Net, Mask2Former) ====="
     (
-        source /homes/cmininno/tesi/tesi_venv/bin/activate
+        source "$TESI_VENV/bin/activate"
         python benchmark_inference.py "models_only=[unet,mask2former_swin,mask2former_r50]" env_tag=tesi_venv \
             run_dir="${RUN_DIR}" "${WB[@]}"
     )
@@ -59,9 +59,7 @@ fi
 
 echo "===== Phase 3: conda insid3 (INSID3, linear probe) ====="
 (
-    unset VIRTUAL_ENV
-    export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH   # the login profile puts tesi_venv first
-    export CUBLAS_WORKSPACE_CONFIG=:4096:8                    # as the INSID3 runner
-    /work/tesi_cmininno/envs/insid3/bin/python benchmark_insid3.py run_dir="${RUN_DIR}" "${WB[@]}" "$@"
+    use_insid3
+    $PY benchmark_insid3.py run_dir="${RUN_DIR}" "${WB[@]}" "$@"
 )
 echo "End: $(date)"

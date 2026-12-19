@@ -16,13 +16,9 @@
 #  C: stopped by a real SIGUSR1, then resumed;
 #  A, B, C must hold identical arrays; a target file with another fingerprint must be refused.
 set -o pipefail
-ulimit -c 0
-PY=/work/tesi_cmininno/envs/insid3/bin/python
-unset VIRTUAL_ENV
-export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH
-export CUBLAS_WORKSPACE_CONFIG=:4096:8
-export PYTHONUNBUFFERED=1
-cd /homes/cmininno/tesi/sss-insid3
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/../slurm/env.sh"
+use_insid3
 nvidia-smi -L
 ROOT=/work/tesi_cmininno/insid3/test_runs/$SLURM_JOB_ID
 ARGS="dataset=dsad split=official eval_split=val limit_targets=5 draws=2 n_list=[1,4] tag=resumetest wandb.enabled=false"
@@ -44,8 +40,8 @@ $PY insid3_experiment.py $ARGS out_root=$ROOT/C; check $? 0 "C resumed"
 
 RA=$(ls -d $ROOT/A/*/*); RB=$(ls -d $ROOT/B/*/*); RC=$(ls -d $ROOT/C/*/*)
 echo "run dirs: $RA $RB $RC"
-$PY scripts/insid3/compare_runs.py $RA $RB; check $? 0 "A == B"
-$PY scripts/insid3/compare_runs.py $RA $RC; check $? 0 "A == C"
+$PY scripts/insid3/checks/compare_runs.py $RA $RB; check $? 0 "A == B"
+$PY scripts/insid3/checks/compare_runs.py $RA $RC; check $? 0 "A == C"
 
 # a target file written by another configuration must stop the run
 F=$(ls $RA/targets/*.npz | head -1); rm "$F"

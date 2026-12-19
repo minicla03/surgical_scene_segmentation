@@ -13,9 +13,8 @@ and saves every intermediate stage:
 - the multi-class composition (claims per pixel, composed map, conflicts) and the linear probe
   (probabilities and composed map).
 
-The trace is a re-implementation of ``FastINSID3.predict_small`` that keeps its intermediates: for every
-class it is checked to give the same mask as ``predict_small``, and the composed maps are compared with
-the maps stored by the run (equal only on the GPU model of the run: the fingerprint records it).
+The intermediates are those of ``FastINSID3.predict_small`` itself (``trace`` argument). The composed maps are
+compared with the maps stored by the run (equal only on the GPU model of the run: the fingerprint records it).
 
 Frames: from the run's evaluation (``eval/image_counts.parquet``, ``per_class`` d<draw> N=max, INSID3 CRF),
 the ``--per-group`` worst, median and best frames by mean per-class IoU; evenly spaced frames when the run
@@ -27,7 +26,6 @@ is not evaluated yet. Nothing is written to the run directory.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -41,15 +39,19 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-RUNS = Path("/work/tesi_cmininno/insid3/runs")
-MANIFESTS = Path("/work/tesi_cmininno/insid3/manifests")
-
-
-def run_dir_of(name: str) -> Path:
-    dirs = [p for p in (RUNS / name).iterdir() if (p / "layout.json").exists()]
-    if len(dirs) != 1:
-        raise ValueError(f"{name}: expected one run directory, found {dirs}")
-    return dirs[0]
+from src.insid3 import paths  # noqa: E402
+from src.insid3.bookkeeping import jsonable  # noqa: E402
+from src.insid3.compose import compose_insid3, conflict_stats  # noqa: E402
+from src.insid3.context import BenchmarkContext, load_manifest  # noqa: E402
+from src.insid3.fast import FastINSID3  # noqa: E402
+from src.insid3.masks import to_metric_resolution, valid_mask  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
+from src.insid3.params import Insid3Params  # noqa: E402
+from src.insid3.probe import ProbeFit  # noqa: E402
+from src.insid3.protocols import METHODS, PROBE, REFINERS, Cell, protocol  # noqa: E402
+from src.insid3.results import only_run_directory  # noqa: E402
+from src.insid3.run_identity import RunDirectory, flat_name, gpu_name, probe_file, target_file  # noqa: E402
+from src.insid3.runner import Runner  # noqa: E402
 
 
 def select_frames(run_dir: Path, layout: dict, draw: int, n: int, per_group: int) -> dict[str, str]:
@@ -100,103 +102,42 @@ def shrink(x: torch.Tensor | np.ndarray, size: tuple[int, int], mode: str) -> np
     return (out[0] if out.shape[0] == 1 else out.permute(1, 2, 0)).numpy()
 
 
-@torch.no_grad()
-def trace_predict(fast, target, refs_deb, ref_small, nn_idx) -> dict:
-    """``FastINSID3.predict_small`` with every intermediate kept (same operations, same order)."""
-    import math  # noqa: PLC0415
-    s_refs = refs_deb.shape[0]
-    _, c, h, w = target.feat_deb.shape
-    protos = [refs_deb[s][:, ref_small[s]].mean(dim=1) for s in range(s_refs) if ref_small[s].any()]
-    ref_prototype = F.normalize(torch.stack(protos).mean(dim=0), p=2, dim=0).unsqueeze(1)
-    sim_fwd = torch.einsum('bchw,cd->bhw', target.feat_deb, ref_prototype).squeeze(0)
-    forward_mask = sim_fwd > 0
-    fallback = bool(forward_mask.sum() == 0)
-    if fallback:
-        forward_mask = sim_fwd > float(torch.quantile(sim_fwd, 0.9))
-    votes = torch.zeros((h, w), dtype=torch.int32, device=sim_fwd.device)
-    ws = refs_deb.shape[-1]
-    for m in range(s_refs):
-        rows, cols = nn_idx[m] // ws, nn_idx[m] % ws
-        votes += ref_small[m][rows, cols].to(torch.int32)
-    need = math.ceil(s_refs / 2)
-    candidate = forward_mask & (votes >= need)
-    out = {"sim_fwd": sim_fwd, "forward_mask": forward_mask, "votes": votes, "votes_needed": need,
-           "candidate": candidate, "fallback": fallback, "combined_map": None, "seed_mask": None,
-           "mask": candidate, "seed_score": float("nan"), "merged": 0}
-    if candidate.sum() == 0:
-        return out
-    mask, combined, seed_id = fast._seed_and_aggregate(candidate, target, ref_prototype, h, w)
-    out["mask"] = mask
-    if combined is None:
-        return out
-    labels = target.labels
-    cmap = torch.full((h, w), float("nan"), device=sim_fwd.device)
-    cmap[labels >= 0] = combined[labels[labels >= 0]].float()
-    out.update(combined_map=cmap, seed_mask=labels == seed_id, seed_score=float(combined[seed_id]),
-               merged=int((combined > fast.model.merge_threshold).sum()))
-    return out
-
-
-def trace_run(name: str, args, fast, cache: dict) -> list[dict]:
-    from insid3_experiment import benchmark_cfg  # noqa: PLC0415
-    from src.datasets.split_config import create_split_kwargs  # noqa: PLC0415
-    from src.datasets.validation import get_class_names  # noqa: PLC0415
-    from src.insid3.compose import compose_binary_probes, compose_insid3, conflict_stats  # noqa: PLC0415
-    from src.insid3.probe import ProbeFit, probe_logits  # noqa: PLC0415
-    from src.insid3.references import frame_identity  # noqa: PLC0415
-    from src.insid3.runner import METHODS, REFINERS, Cell, Runner, _load_target, target_file, to_metric_resolution  # noqa: PLC0415
-
-    run_dir = run_dir_of(name)
+def trace_run(name: str, args, fast: FastINSID3, contexts: dict) -> list[dict]:
+    run_dir = only_run_directory(paths.RUNS / name)
     layout = json.loads((run_dir / "layout.json").read_text())
     fp = json.loads((run_dir / "fingerprint.json").read_text())
     cfg = fp["config"]   # the model was built from this INSID3 configuration (main checks the runs share it)
-    manifest_path = MANIFESTS / f"{cfg['dataset']}_{cfg['split']}.json"
-    if hashlib.sha256(manifest_path.read_bytes()).hexdigest() != fp["manifest_sha256"]:
-        raise ValueError(f"{name}: {manifest_path} is not the manifest of the run")
-    manifest = json.loads(manifest_path.read_text())
-
-    if cfg["dataset"] not in cache:
-        bcfg = benchmark_cfg(cfg["dataset"])
-        from hydra.utils import instantiate  # noqa: PLC0415
-        cache[cfg["dataset"]] = (bcfg, instantiate(bcfg.data.dataset))
-    bcfg, dataset = cache[cfg["dataset"]]
-    class_names = get_class_names(dataset)
-    if class_names != layout["class_names"]:
-        raise ValueError(f"{name}: class names differ from the run")
-    fold = None if cfg["split"] == "official" else int(str(cfg["split"]).removeprefix("fold"))
-    split_kwargs = create_split_kwargs(bcfg.data.split, int(bcfg.experiment.seed), fold_index=fold)
-    if json.loads(json.dumps(split_kwargs, default=str)) != fp["split_kwargs"]:
+    if cfg["dataset"] not in contexts:
+        contexts[cfg["dataset"]] = BenchmarkContext.load(cfg["dataset"])
+    context = contexts[cfg["dataset"]].with_split(cfg["split"])
+    class_names = context.class_names
+    if class_names != layout["class_names"] or sorted(context.excluded) != layout["excluded_classes"]:
+        raise ValueError(f"{name}: classes differ from the run")
+    if jsonable(context.split_kwargs) != fp["split_kwargs"]:
         raise ValueError(f"{name}: split arguments differ from the run")
+    _, manifest = load_manifest(paths.MANIFESTS, cfg["dataset"], cfg["split"], sha256=fp["manifest_sha256"])
 
-    n_max = max(args.n)
-    frames = select_frames(run_dir, layout, args.draw, n_max, args.per_group)
-    id_to_index = {frame_identity(cfg["dataset"], s)[0]: i for i, s in enumerate(dataset.samples)}
+    frames = select_frames(run_dir, layout, args.draw, max(args.n), args.per_group)
+    per_class = protocol("per_class")
     cells = [Cell("per_class", args.draw, n) for n in args.n]
-    runner = Runner(fast=fast, dataset=dataset, dataset_name=cfg["dataset"], manifest=manifest, cells=cells,
-                    targets=[id_to_index[f] for f in frames], class_names=class_names,
-                    excluded=set(layout["excluded_classes"]), background=layout["background"],
-                    metric_size=tuple(layout["metric_size"]) if layout["metric_size"] else None,
-                    run_dir=args.out / "_unused", fingerprint=fp, probe_cfg=cfg["probe"], log=print)
+    runner = Runner(fast=fast, context=context, manifest=manifest, cells=cells,
+                    targets=[context.index_of[f] for f in frames], run=RunDirectory(args.out / "_unused", fp),
+                    probe_cfg=cfg["probe"])
     runner.encode_references(batch_size=8)
     probes = {}
-    for cell in cells:
-        for cls in runner.queries[cell]:
-            key = f"{cell.key()}/c{cls}"
-            state = torch.load(run_dir / "probes" / (key.replace("/", "__") + ".pt"), map_location="cpu",
-                               weights_only=True)
-            probes[key] = ProbeFit.from_state(state["fit"])
+    for key in runner.probe_jobs():
+        state = torch.load(probe_file(run_dir, key), map_location="cpu", weights_only=True)
+        probes[key] = ProbeFit.from_state(state["fit"])
     run_cells = layout["cells"]
     out_dir = args.out / name
     out_dir.mkdir(parents=True, exist_ok=True)
-    gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    gpu = gpu_name()
     index = []
     for frame_id, why in frames.items():
-        s = _load_target(dataset, id_to_index[frame_id])
+        s = context.sample(frame_id)
         gt = torch.from_numpy(np.asarray(s["mask"]).astype(np.int64)).to(fast.model.device)
         native = tuple(gt.shape[-2:])
-        valid = (gt >= 0) & (gt < len(class_names))
-        for c in layout["excluded_classes"]:
-            valid &= gt != c
+        valid = valid_mask(gt, len(class_names), context.excluded)
         scale = min(1.0, args.max_side / max(native))
         small = (max(1, round(native[0] * scale)), max(1, round(native[1] * scale)))
         image, orig = fast.load_image(Image.fromarray(s["image"]))
@@ -222,10 +163,8 @@ def trace_run(name: str, args, fast, cache: dict) -> list[dict]:
                 ref_deb = runner.ref_deb[[runner.ref_pos[f] for f in refs]]
                 ref_small = [runner.small_mask(f, cls) for f in refs]
                 nn_idx = [nn[f] for f in refs]
-                t = trace_predict(fast, state, ref_deb, ref_small, nn_idx)
-                pred = fast.predict_small(state, ref_deb, ref_small, nn_idx)
-                if not torch.equal(pred.mask, t["mask"]):
-                    raise RuntimeError(f"{name} {frame_id} {cell.key()} class {cls}: trace differs from predict_small")
+                t: dict = {}
+                pred = fast.predict_small(state, ref_deb, ref_small, nn_idx, trace=t)
                 finals = {r: fast.finalize(pred.mask, state, r).reshape(native).bool() for r in REFINERS}
                 scores[cls] = pred.pixel_score
                 for r in REFINERS:
@@ -235,22 +174,25 @@ def trace_run(name: str, args, fast, cache: dict) -> list[dict]:
                 arrays[p + "votes"] = t["votes"].cpu().numpy().astype(np.uint8)
                 arrays[p + "candidate"] = t["candidate"].cpu().numpy()
                 arrays[p + "mask_grid"] = t["mask"].cpu().numpy()
-                if t["combined_map"] is not None:
-                    arrays[p + "combined"] = t["combined_map"].cpu().numpy().astype(np.float16)
-                    arrays[p + "seed"] = t["seed_mask"].cpu().numpy()
+                if t["combined"] is not None:
+                    labels = state.labels
+                    cmap = torch.full(labels.shape, float("nan"), device=labels.device)
+                    cmap[labels >= 0] = t["combined"][labels[labels >= 0]].float()
+                    arrays[p + "combined"] = cmap.cpu().numpy().astype(np.float16)
+                    arrays[p + "seed"] = (labels == t["seed_id"]).cpu().numpy()
                 for r in REFINERS:
                     arrays[p + f"final_{r}"] = shrink(finals[r], small, "nearest").astype(bool)
                 gtc = (gt == cls) & valid
                 inter = lambda m: int((m & gtc).sum())  # noqa: E731
                 cmeta["classes"][str(cls)] = {
-                    "name": class_names[cls], "refs": list(refs), "candidates": int(t["candidate"].sum()),
-                    "fallback": t["fallback"], "seed_score": t["seed_score"], "merged": t["merged"],
+                    "name": class_names[cls], "refs": list(refs), "candidates": pred.candidates,
+                    "fallback": pred.forward_fallback, "seed_score": pred.seed_score, "merged": pred.merged_clusters,
                     "votes_needed": t["votes_needed"], "gt_pixels": int(gtc.sum()),
                     **{f"iou_{r}": (inter(finals[r]) / max(1, int((finals[r] & valid).sum() + gtc.sum()) - inter(finals[r])))
                        for r in REFINERS},
                     "present": bool(gtc.any())}
                 if cell.n == 1:   # the single reference, for the walkthrough figure
-                    r0 = _load_target(dataset, id_to_index[refs[0]])
+                    r0 = context.sample(refs[0])
                     rs = min(1.0, args.max_side / max(np.asarray(r0["mask"]).shape))
                     rsize = tuple(max(1, round(v * rs)) for v in np.asarray(r0["mask"]).shape)
                     arrays[p + "ref_image"] = shrink(r0["image"], rsize, "bilinear").astype(np.uint8)
@@ -262,26 +204,26 @@ def trace_run(name: str, args, fast, cache: dict) -> list[dict]:
             arrays[f"{ck}/claims"] = shrink(claims_count, small, "nearest").astype(np.uint8)
             equal = {}
             for r in REFINERS:
-                cmap = compose_insid3(masks[r], scores, layout["background"])
+                cmap = compose_insid3(masks[r], scores, context.background)
                 arrays[f"{ck}/composed_{r}"] = shrink(cmap, small, "nearest").astype(np.uint8)
                 cmeta[f"conflicts_{r}"] = list(conflict_stats(masks[r], cmap, gt, valid))
                 if stored is not None:
                     ci, mi = run_cells.index(cell.key()), METHODS.index(f"insid3_{r}")
                     mine = to_metric_resolution(cmap, runner.metric_size).cpu().numpy()
                     equal[f"insid3_{r}"] = float((mine == stored[ci, mi]).mean())
-            probs = {cls: torch.sigmoid(probe_logits(probes[f"{cell.key()}/c{cls}"], state.feat, native)[0])
-                     for cls in queries}
-            pmap = compose_binary_probes(probs, layout["background"])
+            fits = per_class.cell_probes(probes, cell, queries)
+            probs = per_class.probe_scores(fits, state.feat, native)
+            pmap = per_class.probe_compose(fits, probs, context.background, native, gt.device)
             arrays[f"{ck}/probe_composed"] = shrink(pmap, small, "nearest").astype(np.uint8)
             for cls, pr in probs.items():
                 arrays[f"{ck}/c{cls}/probe_prob"] = shrink(pr, small, "bilinear").astype(np.float16)
             if stored is not None:
                 ci = run_cells.index(cell.key())
                 mine = to_metric_resolution(pmap, runner.metric_size).cpu().numpy()
-                equal["probe"] = float((mine == stored[ci, METHODS.index("probe")]).mean())
+                equal["probe"] = float((mine == stored[ci, METHODS.index(PROBE)]).mean())
             cmeta["agreement_with_run"] = equal
             meta["cells"][ck] = cmeta
-        fname = frame_id.replace("/", "__") + ".npz"
+        fname = flat_name(frame_id) + ".npz"
         np.savez_compressed(out_dir / fname, **arrays)
         meta["file"] = fname
         index.append(meta)
@@ -302,24 +244,17 @@ def main():
     ap.add_argument("--draw", type=int, default=0)
     ap.add_argument("--per-group", type=int, default=2, help="worst / median / best frames per run")
     ap.add_argument("--max-side", type=int, default=640, help="longest side of the stored native-size arrays")
-    ap.add_argument("--model-size", default="large")
     args = ap.parse_args()
-    from src.insid3 import fast as fast_mod  # noqa: PLC0415
-    configs = {json.dumps(json.loads((run_dir_of(n) / "fingerprint.json").read_text())["config"]["insid3"],
+    configs = {json.dumps(json.loads((only_run_directory(paths.RUNS / n) / "fingerprint.json").read_text())["config"]["insid3"],
                           sort_keys=True) for n in args.runs}
     if len(configs) != 1:
         raise ValueError(f"the runs use different INSID3 configurations: {configs}")
-    i3 = json.loads(configs.pop())
     torch.manual_seed(0)
-    model = fast_mod.build_official_model(model_size=i3["model_size"], image_size=int(i3["image_size"]),
-                                          svd_components=int(i3["svd_components"]), tau=float(i3["tau"]),
-                                          merge_threshold=float(i3["merge_threshold"]), mask_refiner="crf",
-                                          crf_size=int(i3["crf_size"]))
-    fast = fast_mod.FastINSID3(model)
+    fast = FastINSID3(build_model(params=Insid3Params.from_config(json.loads(configs.pop()))))
     args.out.mkdir(parents=True, exist_ok=True)
-    cache = {}
+    contexts: dict[str, BenchmarkContext] = {}
     for name in args.runs:
-        trace_run(name, args, fast, cache)
+        trace_run(name, args, fast, contexts)
 
 
 if __name__ == "__main__":

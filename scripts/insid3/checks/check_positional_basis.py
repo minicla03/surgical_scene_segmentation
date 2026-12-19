@@ -14,13 +14,13 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 from src.insid3 import encoders as E  # noqa: E402
-from src.insid3 import fast as fast_mod  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
 
 out = {}
-model = fast_mod.build_official_model(model_size="large", image_size=1024, mask_refiner="bilinear")
+model = build_model(mask_refiner="bilinear")
 off1 = model.positional_basis.float().clone()
 off2 = model._build_positional_basis(model.device).float()
 enc = E.build_encoder("dinov3_l")

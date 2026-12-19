@@ -5,7 +5,7 @@ Reads the per-target files written by ``src/insid3/runner.py`` and computes, per
 - the **benchmark protocol**: ``MetricManager`` with the benchmark's metric configuration, on the
   benchmark's metric grid (native for CholecSeg8k, preprocessing size for DSAD / SAR-RARP50). The
   ground truth is brought to that grid with the same nearest resize the benchmark applies
-  (``runner.to_metric_resolution``, tested against MONAI ``Resize``). Evaluable classes: the
+  (``masks.to_metric_resolution``, tested against MONAI ``Resize``). Evaluable classes: the
   background class and the classes queried in the cell (a class without references is N/A, 8.1),
   minus the excluded classes;
 - the **paper protocol** (binary, native resolution): per class, sum of TP over sum of TP+FP+FN over
@@ -28,7 +28,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-METHOD_LABELS = {"insid3_bilinear": "insid3", "insid3_crf": "insid3", "probe": "linear_probe"}
+from src.insid3.masks import to_metric_resolution, valid_mask
+from src.insid3.run_identity import target_file
 
 
 # ---------------------------------------------------------------------------- pure helpers
@@ -97,11 +98,6 @@ def qualitative_frames(frame_ids: list[str], groups: list[str], per_group: int =
     return chosen
 
 
-def wandb_run_id(name: str, cell_key: str, method: str, fp: str) -> str:
-    raw = f"insid3-{name}-{cell_key.replace('/', '-')}-{method}-{fp[:8]}"
-    return "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in raw)
-
-
 # ---------------------------------------------------------------------------- evaluation
 @dataclass
 class CellResult:
@@ -136,7 +132,6 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
     ``gts``: frame id -> ground-truth class map at native resolution (long). Returns the results
     and the raw tables (per-image counts, paper counts, diagnostics, conflicts) as DataFrames.
     """
-    from src.insid3.runner import target_file, to_metric_resolution  # noqa: PLC0415
     class_names = layout["class_names"]
     k = len(class_names)
     excluded = list(layout["excluded_classes"])
@@ -166,9 +161,7 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
                                                 "merged_clusters", "conflicts", "num_clusters") if key in data}
         gt_native = gts[frame_id].to(device)
         gt = to_metric_resolution(gt_native, metric_size).to(device)
-        valid = (gt >= 0) & (gt < k)
-        for c in excluded:
-            valid &= gt != c
+        valid = valid_mask(gt, k, excluded)
         rows_frame.append({"frame_id": frame_id, "group": groups[frame_id],
                            "num_clusters": int(diag["num_clusters"]) if "num_clusters" in diag else -1})
         for ci, cell in enumerate(cells):
@@ -208,7 +201,7 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
     }
     diag_df, conf_df = tables["diagnostics"], tables["conflicts"]
     # the runner counts conflicts at native resolution (conflict_stats on the native maps): same grid here
-    valid_pixels = {f: int(v) for f, v in _valid_pixels(gts, excluded, k)}
+    valid_pixels = {f: int(valid_mask(g, k, excluded).sum()) for f, g in gts.items()}
 
     results = []
     for cell in cells:
@@ -239,38 +232,6 @@ def evaluate_run(*, run_dir: Path, layout: dict, gts: dict[str, torch.Tensor], g
                                       confusion=confusions[(cell, method)].cpu().numpy(), paper=paper, extra=extra,
                                       queried=queried[cell]))
     return results, tables
-
-
-def _valid_pixels(gts, excluded, k):
-    """Evaluated pixels per frame at NATIVE resolution, the grid of the runner's conflict counts."""
-    for f, g in gts.items():
-        valid = (g >= 0) & (g < k)
-        for c in excluded:
-            valid &= g != c
-        yield f, valid.sum()
-
-
-def summary_payload(res: CellResult, class_names: list[str]) -> dict[str, float]:
-    """W&B summary keys of one (cell, method). INSID3 CRF -> ``final/test``, bilinear -> ``final/test_bilinear``
-    (the paper's pipeline uses the CRF); probe -> ``final/test``."""
-    from src.utils.wandb_logging import per_class_log_key  # noqa: PLC0415
-    prefix = "final/test_bilinear" if res.method == "insid3_bilinear" else "final/test"
-    ppre = "paper_bilinear" if res.method == "insid3_bilinear" else "paper"
-    out = {}
-    for key, value in res.metrics.items():
-        if isinstance(value, (int, float)):
-            out[f"{prefix}/{key}"] = float(value)
-    for key, value in res.per_class.items():
-        if isinstance(value, (int, float)):
-            out[per_class_log_key(prefix, key)] = float(value)
-    out[f"{ppre}/miou"] = res.paper["miou"]
-    out[f"{ppre}/correct_empty_rate"] = res.paper["correct_empty_rate"]
-    for name, v in res.paper["iou"].items():
-        out[f"{ppre}_per_class/iou/{name}"] = v
-    xpre = "diagnostics_bilinear" if res.method == "insid3_bilinear" else "diagnostics"
-    for key, value in res.extra.items():
-        out[f"{xpre}/{key}"] = value
-    return out
 
 
 def results_json(results: list[CellResult]) -> dict:

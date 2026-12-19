@@ -7,7 +7,7 @@ import torch
 
 from src.insid3 import coco_benchmark as B
 from src.insid3.calibration import COCO_ROOT
-from src.insid3.fast import _import_official
+from src.insid3.model_factory import import_official
 
 pytestmark = pytest.mark.skipif(not (COCO_ROOT / "splits" / "val" / "fold0.pkl").exists(),
                                 reason="COCO-20i splits not available")
@@ -30,7 +30,7 @@ class _FakeImage:
 
 @pytest.mark.parametrize("fold", [0, 3])
 def test_episodes_equal_the_official_load_frame(fold, monkeypatch):
-    _import_official()
+    import_official()
     from datasets import coco  # noqa: PLC0415
     monkeypatch.setattr(coco, "Image", _FakeImage)
     monkeypatch.setattr(coco.DatasetCOCO, "read_mask", lambda self, name: torch.zeros(2, 2))

@@ -5,7 +5,7 @@
 2. Every encoder: builds (``strict=True`` loads), output shape at 1024, peak memory, time, and the
    norms of the raw patch features (high-norm outlier patches, expected without register tokens).
 
-    python scripts/insid3/check_encoders.py --out result.json
+    python scripts/insid3/checks/check_encoders.py --out result.json
 """
 from __future__ import annotations
 
@@ -20,19 +20,21 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from src.insid3 import encoders as E  # noqa: E402
-from src.insid3 import fast as fast_mod  # noqa: E402
+from src.insid3 import paths as P  # noqa: E402
+from src.insid3.fast import FastINSID3  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
 
 IMAGE_SIZE = 1024
 
 
 def sample_images() -> list[str]:
-    coco = sorted(glob.glob("/work/tesi_cmininno/insid3_data/COCO2014/val2014/*.jpg"))[:2]
-    sar = sorted(glob.glob("/work/tesi_cmininno/dataset/SARRARP50/val/video_24/frames/*.jpg"))[:1]
-    chole = sorted(glob.glob("/work/tesi_cmininno/dataset/CholecSeg8k/video18/*/*endo.png"))[:1]
+    coco = sorted(glob.glob(str(P.COCO_ROOT / "val2014/*.jpg")))[:2]
+    sar = sorted(glob.glob(str(P.DATASETS / "SARRARP50/val/video_24/frames/*.jpg")))[:1]
+    chole = sorted(glob.glob(str(P.DATASETS / "CholecSeg8k/video18/*/*endo.png")))[:1]
     paths = coco + sar + chole
     if len(paths) < 2:
         raise FileNotFoundError("no sample images found")
@@ -40,12 +42,12 @@ def sample_images() -> list[str]:
 
 
 def load_batch(paths, model) -> torch.Tensor:
-    fast = fast_mod.FastINSID3(model)
+    fast = FastINSID3(model)
     return torch.cat([fast.load_image(Image.open(p).convert("RGB"))[0] for p in paths])
 
 
 def check_official(paths) -> dict:
-    model = fast_mod.build_official_model(model_size="large", image_size=IMAGE_SIZE, mask_refiner="bilinear")
+    model = build_model(mask_refiner="bilinear")
     images = load_batch(paths, model)
     official = F.normalize(model._extract_features(images.unsqueeze(0))[0].float(), p=2, dim=1)
     enc = E.build_encoder("dinov3_l")

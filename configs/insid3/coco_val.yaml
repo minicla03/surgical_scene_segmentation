@@ -1,0 +1,15 @@
+# COCO-20i benchmark (val, 4 folds x 1000 official episodes) per encoder (insid3_coco_eval.py): the paper's Tab. 8.
+encoder: dinov3_l             # a name of src/insid3/encoders.py
+out_root: ${insid3_path:coco_val}
+calib_root: ${insid3_path:calibration}
+calib_grid: ext               # the calibration run to take the calibrated cell from
+configs: [calibrated, paper]  # cells evaluated
+folds: [0, 1, 2, 3]
+seed: 0
+episodes: 1000
+image_size: 1024
+crf_size: 640                 # official default
+
+# Testing only
+check_official: 0             # paper cell vs predict_mask on the first K episodes of the first fold
+stop_after: null              # simulate the walltime signal after K folds

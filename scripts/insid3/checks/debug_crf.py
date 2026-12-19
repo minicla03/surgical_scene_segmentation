@@ -1,5 +1,9 @@
 """GPU diagnosis of the CRF extension: trivial inline kernel vs the CRF kernel."""
-import os, sys, torch
+import os
+import sys
+from pathlib import Path
+
+import torch
 from functools import partial
 print = partial(print, flush=True)
 print("gpu:", torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0), "torch cuda", torch.version.cuda)
@@ -18,7 +22,9 @@ print("trivial kernel:", ext.run(torch.zeros(4, device="cuda")).tolist())
 
 import Permutohedral_gpu
 print("so:", Permutohedral_gpu.__file__)
-sys.path.insert(0, "/homes/cmininno/tesi/INSID3")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from src.insid3.model_factory import import_official
+import_official()
 from utils.refinement import init_crf
 crf, band, p = init_crf(1024, "cuda")
 out = crf(torch.rand(1, 3, 64, 64, device="cuda"), torch.randn(1, 2, 64, 64, device="cuda"))

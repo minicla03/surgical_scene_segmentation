@@ -27,64 +27,45 @@ sys.path.insert(0, str(ROOT))
 
 from src.insid3 import calibration as C  # noqa: E402
 from src.insid3 import encoders as E  # noqa: E402
-from src.insid3.encoder_model import ENCODER_CONFIG_DIR, svd_components  # noqa: E402
+from src.insid3 import paths  # noqa: E402
+from src.insid3.params import ENCODER_CONFIG_DIR, PAPER_CELL, Insid3Params, basis_columns, rank_of_fraction  # noqa: E402
 
-CALIB_ROOT = Path("/work/tesi_cmininno/insid3/calibration")
-STUDY = ("dinov3_s", "dinov3_b", "surgenetxl_s", "surgenetxl_b", "surgenetxl_l", "lemonfm_s3", "lemonfm_s4")
-# pretraining data overlaps the evaluation videos (design doc 10.1): results flagged as optimistic
-OPTIMISTIC = {"surgenetxl": ["cholec_seg8k", "dsad"]}
-IMAGE_SIZE, CRF_SIZE = 1024, 640
-PAPER = {"tau": 0.6, "s_frac": 500 / 1024, "alpha": 0.2}
-
-
-def calibration_run(encoder: str, grid_name: str) -> Path:
-    return C.finished_calibration(CALIB_ROOT, encoder, grid_name)
+PAPER = Insid3Params()
+STUDY = [name for name in E.ENCODERS if name != "dinov3_l"]
 
 
 def fold_mean_selection(run_dir: Path) -> dict:
     fp = json.loads((run_dir / "fingerprint.json").read_text())
-    eps = json.loads((CALIB_ROOT / fp["episodes_file"]).read_text())
-    episodes, folds = eps["episodes"], eps["folds"]
-    chunk = 50
-    inter, union = [], []
-    for start in range(0, len(episodes), chunk):
-        with np.load(run_dir / "chunks" / f"chunk_{start:05d}.npz") as d:
-            if list(d["episode_ids"]) != [e["id"] for e in episodes[start:start + chunk]]:
-                raise RuntimeError(f"{run_dir}: chunk {start} holds other episodes")
-            inter.append(d["inter"])
-            union.append(d["union"])
-    inter, union = np.concatenate(inter), np.concatenate(union)
+    eps = json.loads((paths.CALIBRATION / fp["episodes_file"]).read_text())
+    episodes, folds, grid = eps["episodes"], eps["folds"], C.Grid.from_dict(fp["grid"])
+    inter, union = C.load_counts(run_dir, episodes)
     cls = np.array([e["class_id"] for e in episodes])
-    grid = fp["grid"]
     per_fold = np.stack([C.class_miou(inter, union, cls, f) for f in folds])
     mean = per_fold.mean(axis=0)
     best = np.unravel_index(int(np.argmax(mean)), mean.shape)
-
-    def cell(i):
-        return {"tau": grid["taus"][i[0]], "s_frac": grid["s_fracs"][i[1]], "alpha": grid["alphas"][i[2]]}
 
     cv = []
     for f in range(len(folds)):
         score = np.delete(per_fold, f, axis=0).mean(axis=0)
         b = np.unravel_index(int(np.argmax(score)), score.shape)
-        cv.append({"held_out": f, "selected": cell(b), "held_out_miou": float(per_fold[f][b])})
-    pi = (grid["taus"].index(PAPER["tau"]), grid["s_fracs"].index(PAPER["s_frac"]), grid["alphas"].index(PAPER["alpha"]))
-    return {"best": cell(best), "fold_mean_miou": float(mean[best]), "per_fold_miou": [float(p[best]) for p in per_fold],
+        cv.append({"held_out": f, "selected": grid.cell(b), "held_out_miou": float(per_fold[f][b])})
+    return {"best": grid.cell(best), "fold_mean_miou": float(mean[best]), "per_fold_miou": [float(p[best]) for p in per_fold],
             "cv_miou": float(np.mean([r["held_out_miou"] for r in cv])), "cv": cv,
-            "paper_cell_fold_mean_miou": float(mean[pi])}
+            "paper_cell_fold_mean_miou": float(mean[C.paper_cell(grid)])}
 
 
 def write(name: str, values: dict, source: dict) -> Path:
     spec = E.ENCODERS[name]
+    columns = basis_columns(spec.channels, spec.stride, PAPER.image_size)
     cfg = {
         "name": name,
         "tau": float(values["tau"]),
         "merge_threshold": float(values["alpha"]),
         "s_frac": float(values["s_frac"]),
-        "svd_components": svd_components(values["s_frac"], spec.channels, spec.stride, IMAGE_SIZE),
-        "image_size": IMAGE_SIZE,
-        "crf_size": CRF_SIZE,
-        "optimistic_on": OPTIMISTIC.get(spec.family, []),
+        "svd_components": rank_of_fraction(values["s_frac"], columns),
+        "image_size": PAPER.image_size,
+        "crf_size": PAPER.crf_size,
+        "optimistic_on": list(E.FAMILIES[spec.family].optimistic_on),
         "source": source,
     }
     path = ENCODER_CONFIG_DIR / f"{name}.yaml"
@@ -98,13 +79,13 @@ def write(name: str, values: dict, source: dict) -> Path:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--encoders", nargs="+", default=list(STUDY))
+    ap.add_argument("--encoders", nargs="+", default=STUDY)
     ap.add_argument("--grid", default="ext")
     args = ap.parse_args()
     for name in args.encoders:
         if name not in STUDY:
             raise SystemExit(f"{name}: not an encoder of the study {STUDY}")
-        run = calibration_run(name, args.grid)
+        run = C.finished_calibration(paths.CALIBRATION, name, args.grid)
         sel = fold_mean_selection(run)
         stored = json.loads((run / "selection.json").read_text())["best"]
         stored = {k: stored[k] for k in ("tau", "s_frac", "alpha")}
@@ -116,7 +97,7 @@ def main() -> int:
         print(f"{name}: {sel['best']} fold-mean {sel['fold_mean_miou']:.2f} CV {sel['cv_miou']:.2f} "
               f"(pooled pick {'same' if stored == sel['best'] else stored}) -> {path.relative_to(ROOT)}")
     if "dinov3_l" not in args.encoders:
-        path = write("dinov3_l", PAPER, {"kind": "paper_defaults", "note":
+        path = write("dinov3_l", PAPER_CELL, {"kind": "paper_defaults", "note":
                      "values of the existing DINOv3-L campaign (paper Tab. 6); used only for the equivalence check"})
         print(f"dinov3_l: paper defaults -> {path.relative_to(ROOT)}")
     return 0

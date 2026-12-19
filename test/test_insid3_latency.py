@@ -7,7 +7,7 @@ import pytest
 
 from src.benchmark.insid3_latency import (STAGES, StageTimer, baseline_split, label, model_key, run_latency,
                                           select_frames, summarize_stages)
-from src.insid3.runner import Cell
+from src.insid3.protocols import Cell
 
 
 def test_select_frames_even_and_deterministic():

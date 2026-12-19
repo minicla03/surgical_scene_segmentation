@@ -20,51 +20,29 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from hydra import compose, initialize_config_dir
-from hydra.utils import instantiate
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from src.datasets.split_config import create_split_kwargs  # noqa: E402
-from src.datasets.validation import (  # noqa: E402
-    _resolve_group_key, compute_sample_counts, get_class_names, get_samples,
-)
+from src.datasets.validation import _resolve_group_key, compute_sample_counts, get_samples  # noqa: E402
+from src.insid3.context import BenchmarkContext  # noqa: E402
 
 PATCHES = 64 * 64
 THRESHOLDS = [0.0005, 0.001, 0.0025, 0.005, 0.01]  # candidate min_area values (fraction of the frame)
 QUANTILES = [0.01, 0.05, 0.10, 0.25, 0.50]
 
 
-def _compose(dataset: str):
-    with initialize_config_dir(version_base=None, config_dir=str(ROOT / "configs")):
-        return compose(config_name="config",
-                       overrides=[f"dataset=baseline/{dataset}", f"training=baseline/{dataset}"])
-
-
-def _splits(cfg) -> list[tuple[str, int | None]]:
-    if cfg.data.split.strategy == "kfold":
-        return [(f"fold{k}", k) for k in range(int(cfg.data.split.get("n_folds", 4)))]
-    return [("official", None)]
-
-
 def analyse(dataset_name: str) -> pd.DataFrame:
-    cfg = _compose(dataset_name)
-    dataset = instantiate(cfg.data.dataset)
-    samples = get_samples(dataset)
-    class_names = get_class_names(dataset)
-    excluded = set(cfg.data.get("excluded_classes") or [])
-    group_key = _resolve_group_key(samples, str(cfg.data.split.group_by))  # DSAD: surgery_id
-    counts = compute_sample_counts(dataset, range(len(samples)))  # every mask read once
+    base = BenchmarkContext.load(dataset_name)
+    samples = get_samples(base.dataset)
+    group_key = _resolve_group_key(samples, str(base.cfg.data.split.group_by))  # DSAD: surgery_id
+    counts = compute_sample_counts(base.dataset, range(len(samples)))  # every mask read once
 
     rows = []
-    for split_name, fold in _splits(cfg):
-        kwargs = create_split_kwargs(cfg.data.split, int(cfg.experiment.seed), fold_index=fold)
-        train, _val, _test = dataset.create_split(**kwargs)
-        pool = [int(i) for i in train.indices]
-        for c, name in enumerate(class_names):
-            if name in excluded or "background" in name.lower():
-                continue  # never queried as a concept, never gets references
+    for split_name in base.split_names:
+        pool = base.with_split(split_name).subsets["train"]
+        for name in base.evaluable:      # the others are never queried as a concept, never get references
+            c = base.class_ids[name]
             frac, groups = [], []
             for i in pool:
                 pixels, ignored = counts[i]

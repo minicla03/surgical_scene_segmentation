@@ -7,7 +7,35 @@ campaign, N=5 amendment, COCO calibration, COCO val, encoder study, latency, ana
 logic copied between entry points, scripts and the external folder `../insid3_confronto/`. Adding an
 encoder, a dataset or a protocol today means editing several files by hand. The user asked for a
 refactor with no duplicated code, easy to extend and configure, and **no change to the logic**, so that
-metrics can be recomputed and match what was already produced. This is a plan only: no code is written yet.
+metrics can be recomputed and match what was already produced. The user then gave the go-ahead once all
+results were in (60/60 run directories DONE and evaluated, no campaign job left), and work started.
+
+## Status on 2026-12-19 (execution started, then paused by plan mode)
+
+Done, in `sss-insid3-refactor` (commit 6b9cefa; `sss-insid3` not touched):
+- `paths.py`, `bookkeeping.py`, `run_identity.py` written with their 12 tests (passing), plus `golden.sh`.
+- Test baseline on the old code: **346 passed, 9 skipped, 0 failed** (Slurm array 271291, 6 shards).
+
+Running: golden "before" jobs. DSAD 271257 and Cholec 271258 are running; SAR 271259, COCO 271260 and latency
+271261 are queued. None has finished, so there is no golden reference yet.
+
+Not done: **no existing module uses the new ones yet**. Phases 1 and 2 are half complete (the switch-over and
+`env.sh` are missing); phases 3-11 have not started.
+
+On approval, resume in this order:
+1. Switch the runner, calibration, COCO val, evaluation and reference extraction to the phase 1-2 modules;
+   add `env.sh`.
+2. Phases 3-11 as below, one commit each. CPU tests do not wait for the golden jobs, but no phase counts as
+   verified until its GPU outputs equal "before".
+3. `sss-insid3` must not be edited until the five golden jobs end: they run its code.
+
+Old-code values to pin in the phase 4-5 tests (number of evaluated frames; sha256 prefixes of the sorted frame
+ids and of the N=5 manifest queries). Cholec is still to be computed: the command reached its time limit.
+
+| Dataset | Classes | Metric size | Val frames | Test frames | Queries |
+|---|---|---|---|---|---|
+| DSAD | 8 | 384x480 | 202, `565cd5621c05a704` | 365, `6fc00dff83fc38b5` | `b492a64fcd64db64` |
+| SAR | 10 | 384x672 | 2604, `24b2bf2e9269aedb` | 3252, `6e127bf6519223ad` | `baee4e29c2c1ae55` |
 
 Duplication found (representative, not exhaustive):
 - **INSID3 model built in 4 places:** `fast.build_official_model`, `encoder_model.build_encoder_model`,
@@ -41,7 +69,7 @@ Duplication found (representative, not exhaustive):
 (`dsad_official_test_dinov3_b`, ...). The tables already produced are clean (written before the encoder
 evals existed); rerunning those scripts today would mix encoders.
 
-## Decisions taken (the question dialog was dismissed: recommended defaults, to confirm on plan approval)
+## Decisions taken (the question dialog was dismissed, so these are the recommended defaults)
 
 1. **Scope:** the repo, plus `insid3_confronto` brought into the repo in two stages: first the tables, then
    the diagnostic analyses (dataset as a parameter, the 3 copies of clustering_ceiling become one).
@@ -57,9 +85,8 @@ evals existed); rerunning those scripts today would mix encoders.
 ## Hard constraints
 
 - **Separate worktree.** Work happens in `/homes/cmininno/tesi/sss-insid3-refactor`, branch
-  `refactor/insid3` from `feature/insid3`. `sss-insid3` stays untouched until the SAR encoder runs
-  (259060, 267452, 267467, 267644 and their resubmits) and their evals are over: `run_experiment.sh`
-  resubmits itself and reloads code from that path.
+  `refactor/insid3` from `feature/insid3`. `sss-insid3` stays untouched until the merge: it is the
+  old-code reference, and the golden "before" jobs run from it.
 - **Zero numerical change.** Arrays must be identical with `equal_nan`; JSON, CSV, MD and YAML outputs
   byte-identical. Any difference blocks the step.
 - **Untouched:** the official INSID3 repository, and the on-disk formats (`fingerprint.json`, `layout.json`,
@@ -67,8 +94,8 @@ evals existed); rerunning those scripts today would mix encoders.
 - **Untouched internals:** the algorithms in `fast.py` (`predict_small`, `_seed_and_aggregate`),
   `probe.py`, `compose.py`, `references.py` (manifest draws), `evaluation.evaluate_run` and the
   `analysis.py` statistics. They are only moved, given a new signature or called from a single place.
-- **Slurm:** GPU comparisons on `gpu_L40S_45G` only; `--account=cvcs2026`; job names like
-  `insid3-golden-dsad-test`.
+- **Slurm:** GPU comparisons on `gpu_L40S_45G` only; `--account=tesi_cmininno` (it works again since 12-18); job
+  names like `insid3-golden-dsad-test`.
 - **Commits:** no Co-Authored-By Claude. Notebooks are never committed with their outputs.
 
 ## Target architecture (each item has a single owner)
@@ -144,10 +171,12 @@ Thin entry points (config → context → identity → factory → loop):
 
 Scripts:
 - `scripts/insid3/slurm/env.sh`, sourced by every `.sh`. It holds PY, PATH, `unset VIRTUAL_ENV`, CUBLAS, and
-  REPO from `INSID3_REPO` or else `SLURM_SUBMIT_DIR` (Slurm copies the script to spool, so `$0` does not
-  work).
-  - The `.sh` files keep only the `#SBATCH` lines (with `--account=cvcs2026`) and the command.
-  - `run_experiment.sh` keeps its path (it resubmits itself) and resubmits with `INSID3_REPO` exported.
+  REPO derived from the location of `env.sh` itself. Slurm copies the job script to spool, so each script
+  finds its original path with `scontrol show job $SLURM_JOB_ID` (fallback `$0`); to be checked with the
+  smoke job. This way a job always runs the code of the worktree it was submitted from.
+  - The `.sh` files keep only the `#SBATCH` lines (with `--account=tesi_cmininno`) and the command.
+  - The resume/resubmit block, identical today in `run_experiment.sh`, `calibrate.sh` and `coco_eval.sh`,
+    becomes one function in `env.sh`. `run_experiment.sh` keeps its path.
 - `scripts/insid3/checks/`: one-off checks (equivalence, basis, CRF, resume). Moved, none deleted.
 - `scripts/insid3/reports/`: the `insid3_confronto` tables (stage 1) and diagnostics (stage 2), in English,
   with dataset as an argument; outputs still go to `insid3_confronto/` (`paths.REPORTS_OUT`).
@@ -161,10 +190,10 @@ Scripts:
      test, SAR test;
    - G2 calibration with `limit=100` (`dinov3_l`, `surgenetxl_s`, `lemonfm_s4`);
    - G3 COCO val with `folds=[0] episodes=100` (`dinov3_l`, `surgenetxl_s`);
-   - G4 copies of `eval/` from 4 complete runs;
-   - G5 current outputs of the report scripts, generated with the globs restricted to the default runs
-     (published references: `insid3_confronto/*.md|csv`, `/work/.../analysis/test+n5/`), plus the
-     `make_encoder_configs.py` output;
+   - G4 the `eval/` already on disk of complete runs (DSAD default, Cholec fold0 n5, SAR n5);
+   - G5 the report files already published (`insid3_confronto/*.md|csv`, `/work/.../analysis/`,
+     `comparison/`, `confusion/`), not regenerated with the old scripts because their globs would now mix
+     encoders; plus the 8 committed encoder YAMLs;
    - G6 a 3-frame latency check against the runner (`check_frames`).
    Baseline: list of tests passing today (`pytest -m "not gpu"`).
 1. **`paths.py` + Slurm `env.sh`.**
@@ -193,7 +222,8 @@ Scripts:
 7. **Thin entry points + `wandb_run` / `wandb_eval`.** Tests: `test_wandb_ids_and_tags_pinned` (runner,
    aggregated, encoder tags, optimistic); `test_no_entry_point_imports_entry_point` (ast).
 8. **`results.py` + `datasets.yaml` + report stage 1** (`analysis.py`, `supervised_comparison`,
-   `confusion_summary`, and the 5 `insid3_confronto` table scripts → `scripts/insid3/reports/`).
+   `confusion_summary`, and the `insid3_confronto` table scripts, including the all-encoder tables added on
+   12-19 → `scripts/insid3/reports/`).
    Tests: `test_parse_cell`; `test_find_runs_default_excludes_encoder_runs`;
    `test_find_runs_merges_n5`; `test_find_runs_duplicate_raises`. Outputs equal to G5.
 9. **Report stage 2:** the `insid3_confronto` diagnostics (clustering_ceiling ×3 → one script with
@@ -211,9 +241,11 @@ Scripts:
     - `docs/insid3/README.md`: how to add an encoder, dataset or protocol; entry points; outputs. Paths
       updated in the design doc (content unchanged) and a note in section 9.2 (new fingerprint after the
       refactor).
-    - Final golden G1-G6 `after/` compared with `before/`; re-eval of the 4 G4 runs into a copy (never over
+    - Final golden G1-G6 `after/` compared with `before/`; re-eval of the 3 G4 runs into a copy (never over
       the originals) → `results.json` byte-identical.
-    - Merge `refactor/insid3` → `feature/insid3` after the SAR runs and evals end; no push. Merging into
+    - Merge `refactor/insid3` → `feature/insid3`, no push. `sss-insid3` has uncommitted changes that are
+      not part of this work (3 notebooks, the account line of `run_experiment.sh`) and an untracked
+      `docs/superpowers/`: ask the user what to do with them before merging. Merging into
       main is a separate plan: feature/insid3 does not contain main's pipeline refactor
       (`src/engine/run_identity.py`), and this plan does not depend on it.
 
@@ -233,14 +265,14 @@ Scripts:
 
 ## Verification
 
-1. `pytest -m "not gpu"` (Slurm CPU job): same pass list as the baseline, plus the new tests, including
-   `test_insid3_structure.py`.
+1. Full test suite as a Slurm CPU array of 6 parallel shards: the 346 baseline tests still pass (except the
+   test of the removed dead code), plus the new tests, including `test_insid3_structure.py`.
 2. GPU L40S via `scripts/insid3/checks/golden.sh <repo>`:
    - `compare_runs.py before/runs/X after/runs/X` exits 0 for the 5 G1 runs (only the fingerprint id
      changes);
    - calibration chunks, COCO folds and `selection.json` identical;
    - latency check against the runner identical.
-3. Re-eval with `evaluate.py --no-wandb` of 4 existing runs into a copy: `results.json` byte-identical,
+3. Re-eval with `evaluate.py --no-wandb` of the 3 G4 runs into a copy: `results.json` byte-identical,
    parquet files `DataFrame.equals`.
 4. Regenerated reports byte-identical to G5 and to the published tables in `insid3_confronto/`; the
    `make_encoder_configs.py` diff is empty.

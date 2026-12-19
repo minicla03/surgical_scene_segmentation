@@ -7,12 +7,12 @@ import torch
 import torch.nn.functional as F
 
 from src.insid3 import calibration as C
-from src.insid3.fast import _import_official
+from src.insid3.model_factory import import_official
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_one_tree_cut_at_every_tau_equals_the_official_clustering(seed):
-    official = _import_official()["agglomerative_clustering"]
+    official = import_official()["agglomerative_clustering"]
     g = torch.Generator().manual_seed(seed)
     centres = F.normalize(torch.randn(6, 32, generator=g), dim=1)
     x = F.normalize(centres[torch.randint(0, 6, (300,), generator=g)] + 0.4 * torch.randn(300, 32, generator=g), dim=1)

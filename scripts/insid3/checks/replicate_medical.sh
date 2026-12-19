@@ -18,20 +18,20 @@
 # setup.py archs sm_80/86/89 (+PTX), and linking with the system ld (the conda compiler_compat ld 2.44
 # corrupts the .nv_fatbin section -> 'device kernel image is invalid').
 set -eo pipefail
-INSID3=/homes/cmininno/tesi/INSID3
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/../slurm/env.sh"
+INSID3=$($PY -c "from src.insid3.paths import INSID3_ROOT; print(INSID3_ROOT)")
 ISIC_IN=$INSID3/data/ISIC/ISIC2018_Task1-2_Training_Input
 
 # 1) ISIC DR-Adapter split (resize to 512x512 into class folders 1/2/3); needs pandas -> tesi_venv.
 cd $INSID3/data/ISIC
-/homes/cmininno/tesi/tesi_venv/bin/python ISIC_Split.py
+$TESI_VENV/bin/python ISIC_Split.py
 for d in 1 2 3; do echo "ISIC fold $d: $(ls $ISIC_IN/$d | wc -l)"; done
 echo "(expected 208 / 1867 / 519)"
 
 # 2) INSID3 inference in the repo's conda env. Call its python explicitly: the login profile
 #    activates tesi_venv, which would otherwise shadow the conda env on PATH.
-PY=/work/tesi_cmininno/envs/insid3/bin/python
-unset VIRTUAL_ENV
-export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH
+use_insid3
 cd $INSID3
 nvidia-smi -L
 $PY -c "import torch, CRF; import torchvision; from torchvision.ops import nms; print('torch', torch.__version__, 'tv', torchvision.__version__, 'cuda', torch.cuda.is_available(), 'CRF ok')"

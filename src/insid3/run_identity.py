@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from src.insid3 import paths
-from src.insid3.bookkeeping import atomic_write_text, fingerprint_id, git_commit, sha256_file
+from src.insid3.bookkeeping import atomic_write_text, fingerprint_id, git_commit, jsonable, sha256_file
 from src.insid3.paths import REPO_ROOT
 
 RUNNER_VERSION = 2   # 2: INSID3 diagnostics and composition conflicts
@@ -47,6 +47,19 @@ def run_name(cfg: Mapping[str, Any]) -> str:
     return "_".join(str(p) for p in parts if p)
 
 
+def flat_name(key: str) -> str:
+    """File name of a frame id, a cell or a probe (``/`` -> ``__``)."""
+    return key.replace("/", "__")
+
+
+def target_file(run_dir: Path, frame_id: str) -> Path:
+    return Path(run_dir) / "targets" / (flat_name(frame_id) + ".npz")
+
+
+def probe_file(run_dir: Path, key: str) -> Path:
+    return Path(run_dir) / "probes" / (flat_name(key) + ".pt")
+
+
 def code_hashes(tool: str) -> dict[str, str]:
     return {f: sha256_file(REPO_ROOT / f) for f in CODE_FILES[tool]}
 
@@ -64,11 +77,6 @@ def environment() -> dict[str, str]:
     """The official INSID3 output changes with the GPU model (bf16/TF32 kernels; check_fast_equivalence on A40
     vs L40S, 2026-12-07): a run never mixes GPU models, a resume on another model gets a new directory."""
     return {"torch": torch.__version__, "gpu": gpu_name()}
-
-
-def jsonable(obj: Any) -> Any:
-    """``obj`` as it comes back from a JSON file (tuples -> lists, other types -> str)."""
-    return json.loads(json.dumps(obj, default=str))
 
 
 def experiment_fingerprint(config: Mapping[str, Any], context, manifest_path: Path, encoder_config=None) -> dict:

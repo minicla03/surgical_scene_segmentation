@@ -6,5 +6,5 @@ n_list: [1, 2, 4, 8, 16]      # N-shot sets are prefixes of one sequence of leng
 draws: 5                      # R; increasing it never changes the draws already made
 base_seed: 42
 min_area: 0.0005              # 0.05% of the frame, about 2 patches of INSID3's 64x64 grid (decided 2026-12-07)
-out_dir: /work/tesi_cmininno/insid3/manifests
-counts_cache: /work/tesi_cmininno/insid3/cache   # per-frame class pixel counts, computed once per dataset
+out_dir: ${insid3_path:manifests}
+counts_cache: ${insid3_path:cache}   # per-frame class pixel counts, computed once per dataset

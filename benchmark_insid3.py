@@ -13,27 +13,31 @@ import csv
 import json
 import sys
 import time
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import torch
-from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from benchmark_inference import CONFIG_DIR, build_wandb_logger, environment, load_previous, log, write_outputs  # noqa: E402
-from insid3_experiment import benchmark_cfg  # noqa: E402
 from src.benchmark.insid3_latency import (STAGES, Insid3CellPipeline, baseline_split, check_against_runner,  # noqa: E402
                                           label, model_key, run_latency, select_frames, summarize_stages)
 from src.benchmark.latency import summarize_latencies  # noqa: E402
-from src.datasets.split_config import create_split_kwargs  # noqa: E402
-from src.datasets.validation import _load_raw_sample, get_class_names  # noqa: E402
-from src.insid3 import fast as fast_mod  # noqa: E402
-from src.insid3.references import frame_identity  # noqa: E402
-from src.insid3.runner import Runner, build_cells, git_commit  # noqa: E402
+from src.insid3 import paths  # noqa: E402
+from src.insid3.bookkeeping import git_commit  # noqa: E402
+from src.insid3.context import BenchmarkContext, load_manifest  # noqa: E402
+from src.insid3.encoders import ENCODERS  # noqa: E402
+from src.insid3.fast import FastINSID3  # noqa: E402
+from src.insid3.model_factory import build_model  # noqa: E402
+from src.insid3.params import Insid3Params, basis_columns, rank_of_fraction  # noqa: E402
+from src.insid3.protocols import PROBE, build_cells  # noqa: E402
+from src.insid3.run_identity import RunDirectory  # noqa: E402
+from src.insid3.runner import Runner  # noqa: E402
 
 BENCH_CONFIG = CONFIG_DIR / "benchmark" / "latency_insid3.yaml"
 INSID3_COLUMNS = ["model", "encoder", "protocol", "n", "draw", "method", "queried_classes", "references",
@@ -51,7 +55,7 @@ def main(argv: list[str]) -> None:
 
     env = environment(device)
     env["packages"]["scikit-learn"] = _version("scikit-learn")
-    env["insid3_commit"] = git_commit(fast_mod.INSID3_ROOT)
+    env["insid3_commit"] = git_commit(paths.INSID3_ROOT)
     env["repo_commit"] = git_commit(ROOT)
     log(f"GPU: {env.get('gpu')} | host: {env['host']} | torch {env['torch']} | threads {env['torch_num_threads']}")
     log(f"Benchmark: {OmegaConf.to_container(bench, resolve=True)}")
@@ -61,26 +65,11 @@ def main(argv: list[str]) -> None:
     env_tag = str(bench.env_tag)
 
     # ---------------------------------------------------------------- data, split, manifest
-    bcfg = benchmark_cfg(str(bench.dataset))
-    dataset = instantiate(bcfg.data.dataset)
-    class_names = get_class_names(dataset)
-    excluded = {class_names.index(n) for n in (bcfg.data.get("excluded_classes") or [])}
-    background = [i for i, n in enumerate(class_names) if "background" in n.lower()]
-    if len(background) != 1:
-        raise ValueError(f"expected one background class, got {background}")
-    fold = None if bench.split == "official" else int(str(bench.split).removeprefix("fold"))
-    split_kwargs = create_split_kwargs(bcfg.data.split, int(bcfg.experiment.seed), fold_index=fold)
-    _, val, test = dataset.create_split(**split_kwargs)
-    evaluated = {"test": test, "val": val}[str(bench.eval_split)]
-    manifest_path = Path(str(bench.manifest_dir)) / f"{bench.dataset}_{bench.split}.json"
-    manifest = json.loads(manifest_path.read_text())
-    if json.loads(json.dumps(manifest["split_kwargs"], default=str)) != json.loads(json.dumps(split_kwargs, default=str)):
-        raise RuntimeError(f"{manifest_path} was drawn with other split arguments")
-
-    all_targets = sorted(int(i) for i in evaluated.indices)
-    ids = {i: frame_identity(str(bench.dataset), dataset.samples[i])[0] for i in all_targets}
-    all_targets.sort(key=lambda i: ids[i])
-    targets = [all_targets[p] for p in select_frames([ids[i] for i in all_targets], int(bench.n_frames))]
+    context = BenchmarkContext.load(str(bench.dataset), str(bench.split))
+    _, manifest = load_manifest(Path(str(bench.manifest_dir)), context.name, context.split,
+                                split_kwargs=context.split_kwargs)
+    all_targets = context.by_frame_id(context.evaluated_indices(str(bench.eval_split)))
+    targets = [all_targets[p] for p in select_frames([context.frame_id(i) for i in all_targets], int(bench.n_frames))]
 
     draw = int(bench.draw)
     cells = [c for c in build_cells(manifest, list(bench.protocols), draw + 1, list(bench.n_list)) if c.draw == draw]
@@ -93,7 +82,7 @@ def main(argv: list[str]) -> None:
         probe_cells = []
 
     # ---------------------------------------------------------------- frames (once for every encoder)
-    frames = [np.ascontiguousarray(np.asarray(_load_raw_sample(dataset, i)["image"]), dtype=np.uint8) for i in targets]
+    frames = [np.ascontiguousarray(np.asarray(context.sample(i)["image"]), dtype=np.uint8) for i in targets]
     log(f"{len(frames)} {bench.eval_split} frames of {bench.dataset}/{bench.split}, native size {frames[0].shape[:2]}")
 
     i3 = exp.insid3
@@ -104,16 +93,15 @@ def main(argv: list[str]) -> None:
     new_rows: list[dict] = []
     setups: dict[str, dict] = {}
     wandb_logger = build_wandb_logger(_wandb_bench(bench, i3), out_dir, env_tag, env)
-    common = dict(dataset=dataset, manifest=manifest, cells=cells, probe_cells=probe_cells, targets=targets,
-                  frames=frames, class_names=class_names, excluded=excluded, background=background[0],
-                  out_dir=out_dir, exp=exp, env=env, env_tag=env_tag)
+    common = dict(context=context, manifest=manifest, cells=cells, probe_cells=probe_cells, targets=targets,
+                  frames=frames, out_dir=out_dir, exp=exp, env=env, env_tag=env_tag)
     # null = the official build (DINOv3-L, paper hyperparameters), as in the main campaign
     encoders = list(bench.encoders) if bench.get("encoders") else [None]
     exit_code = 1
     try:
         for enc_name in encoders:
-            model, hparams = build_model(enc_name, bench, i3)
-            setup = {**hparams}
+            params, setup = encoder_params(enc_name, bench, i3)
+            model = build_model(enc_name, params, basis=str(bench.encoder_basis))
             for row, split, raw_entry in bench_encoder(model, enc_name, bench, setup, **common):
                 new_rows.append(row)
                 raw_all[row["model_key"]] = raw_entry
@@ -137,47 +125,31 @@ def main(argv: list[str]) -> None:
     print((out_dir / "results_insid3.md").read_text(), flush=True)
 
 
-def build_model(enc_name, bench, i3):
-    """Official INSID3 object: the official build (enc_name None) or one of the study's encoders
-    (src/insid3/encoders.py) wrapped as the official code expects (``DenseHub``), as in the calibration.
-    Returns the model and the hyperparameters used."""
+def encoder_params(enc_name, bench, i3) -> tuple[Insid3Params, dict]:
+    """Hyperparameters of one timed model, and their description for the results file."""
+    params = Insid3Params.from_config(i3)
     if enc_name is None:
-        model = fast_mod.build_official_model(model_size=i3.model_size, image_size=int(i3.image_size),
-                                              svd_components=int(i3.svd_components), tau=float(i3.tau),
-                                              merge_threshold=float(i3.merge_threshold), mask_refiner="crf",
-                                              crf_size=int(i3.crf_size))
-        return model, {"encoder": "official dinov3_l", "tau": float(i3.tau), "alpha": float(i3.merge_threshold),
-                       "svd_components": int(i3.svd_components)}
-    from src.insid3 import encoders as E  # noqa: PLC0415
-    fast_mod._import_official()                                 # puts INSID3 on sys.path
-    from models.insid3 import INSID3  # noqa: PLC0415
-    hp = bench.encoder_hparams
-    enc = E.build_encoder(str(enc_name))
-    size = int(i3.image_size)
-    grid = size // enc.spec.stride
-    max_rank = min(enc.spec.channels, grid * grid)           # columns of the positional basis (calibration.Grid)
-    rank = int(round(float(hp.s_frac) * max_rank))
-    model = INSID3(encoder=E.DenseHub(enc), image_size=size, svd_components=rank, tau=float(hp.tau),
-                   merge_threshold=float(hp.alpha), mask_refiner="crf", crf_size=int(i3.crf_size),
-                   resize_to_orig_size=True, device="cuda")
-    for p in model.parameters():
-        p.requires_grad = False
-    return model.to("cuda").eval(), {"encoder": str(enc_name), "tau": float(hp.tau), "alpha": float(hp.alpha),
-                                     "svd_components": rank, "basis_columns": max_rank, "feature_grid": grid,
-                                     "channels": enc.spec.channels}
+        return params, {"encoder": "official dinov3_l", "tau": params.tau, "alpha": params.merge_threshold,
+                        "svd_components": params.svd_components}
+    hp, spec = bench.encoder_hparams, ENCODERS[str(enc_name)]
+    columns = basis_columns(spec.channels, spec.stride, params.image_size)
+    params = replace(params, svd_components=rank_of_fraction(float(hp.s_frac), columns), tau=float(hp.tau),
+                     merge_threshold=float(hp.alpha))
+    return params, {"encoder": str(enc_name), "tau": params.tau, "alpha": params.merge_threshold,
+                    "svd_components": params.svd_components, "basis_columns": columns,
+                    "feature_grid": params.image_size // spec.stride, "channels": spec.channels}
 
 
-def bench_encoder(model, enc_name, bench, setup, *, dataset, manifest, cells, probe_cells, targets, frames,
-                  class_names, excluded, background, out_dir, exp, env, env_tag):
+def bench_encoder(model, enc_name, bench, setup, *, context, manifest, cells, probe_cells, targets, frames, out_dir,
+                  exp, env, env_tag):
     """Setup (references, probes), check against the runner, then one timed row per pipeline (generator)."""
     i3 = exp.insid3
-    fast = fast_mod.FastINSID3(model)
+    fast = FastINSID3(model)
     params_m = sum(p.numel() for p in model.encoder.parameters()) / 1e6
     tag = enc_name or "official"
-    runner = Runner(fast=fast, dataset=dataset, dataset_name=str(bench.dataset), manifest=manifest, cells=cells,
-                    targets=targets, class_names=class_names, excluded=excluded, background=background,
-                    metric_size=None, run_dir=out_dir / "insid3_setup" / tag, fingerprint={"benchmark": "latency"},
-                    probe_cfg=OmegaConf.to_container(exp.probe, resolve=True), log=lambda m: log(m))
+    runner = Runner(fast=fast, context=context, manifest=manifest, cells=cells, targets=targets, native_maps=True,
+                    run=RunDirectory(out_dir / "insid3_setup" / tag, {"benchmark": "latency"}),
+                    probe_cfg=OmegaConf.to_container(exp.probe, resolve=True), log=log)
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     runner.encode_references(batch_size=int(bench.encode_batch))
@@ -188,7 +160,6 @@ def bench_encoder(model, enc_name, bench, setup, *, dataset, manifest, cells, pr
                   "reference_encode_ms_per_frame": 1000 * t_encode / max(n_refs, 1)})
     k = int(bench.check_frames)
     if probe_cells or k > 0:   # the runner check (process_target) needs the probes of every cell
-        (runner.run_dir / "probes").mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
         runner.fit_probes()
         setup["probe_fit_s_all_cells"] = time.perf_counter() - t0
@@ -201,7 +172,7 @@ def bench_encoder(model, enc_name, bench, setup, *, dataset, manifest, cells, pr
             for r in bench.refiners:
                 pipelines[(c, f"insid3_{r}")] = Insid3CellPipeline(runner, c, f"insid3_{r}")
     for c in probe_cells:
-        pipelines[(c, "probe")] = Insid3CellPipeline(runner, c, "probe")
+        pipelines[(c, PROBE)] = Insid3CellPipeline(runner, c, PROBE)
 
     if k > 0:   # equivalence with the accuracy code
         identical = check_against_runner(runner, pipelines, targets[:k], frames[:k])
@@ -218,7 +189,7 @@ def bench_encoder(model, enc_name, bench, setup, *, dataset, manifest, cells, pr
         raw = run_latency(pipe, frames, int(bench.n_warmup), int(bench.n_iters))
         row = {
             "model_key": key, "model": label(cell, method, enc_name), "env": env_tag, "host": env["host"],
-            "gpu": env.get("gpu"), "num_classes": len(class_names), "params_M": params_m,
+            "gpu": env.get("gpu"), "num_classes": len(context.class_names), "params_M": params_m,
             "native_size": "x".join(map(str, frames[0].shape[:2])),
             "input_size": f"{int(i3.image_size)}x{int(i3.image_size)}", "encoder": tag,
             "protocol": cell.protocol, "n": cell.n, "draw": cell.draw, "method": method,

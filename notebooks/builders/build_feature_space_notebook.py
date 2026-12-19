@@ -1,6 +1,6 @@
 """Writes notebooks/dinov3_feature_space.ipynb (cells defined here, outputs filled by executing it).
 
-    python scripts/insid3/build_feature_space_notebook.py
+    python notebooks/builders/build_feature_space_notebook.py
     sbatch --job-name=insid3-notebook-features scripts/insid3/execute_notebook.sh notebooks/dinov3_feature_space.ipynb
 """
 from pathlib import Path

@@ -3,8 +3,8 @@
 dataset: cholec_seg8k
 split: fold0            # fold0..fold3 (CholecSeg8k) or official (DSAD, SAR-RARP50): manifest {dataset}_{split}.json
 eval_split: test        # test (campaign) or val (pilot, sensitivity check)
-manifest_dir: /work/tesi_cmininno/insid3/manifests
-out_root: /work/tesi_cmininno/insid3/runs
+manifest_dir: ${insid3_path:manifests}   # locations: src/insid3/paths.py
+out_root: ${insid3_path:runs}
 
 protocols: [per_class, frame_budget]
 n_list: [1, 2, 4, 8, 16]
@@ -24,7 +24,7 @@ probe:                  # design doc 8.3: fixed before any run, same everywhere
   tolerance_grad: 1.0e-6
   tolerance_change: 1.0e-10
 
-seed: 0                 # torch seed (the pipeline is deterministic; kept for the record)
+seed: 0                 # torch seed, set before the model is built (the official DINOv3 basis depends on it)
 encode_batch: 8         # reference encoding batch (the equivalence test used 8)
 
 # Testing / pilot only (part of the fingerprint, so they never mix with full runs)

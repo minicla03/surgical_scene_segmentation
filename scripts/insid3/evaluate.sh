@@ -14,16 +14,9 @@
 #   sbatch --job-name=insid3-eval-<dataset>-<split>[-<tag>] scripts/insid3/evaluate.sh RUN_DIR [--no-wandb] [--with-distance]
 # Rerunning resumes the W&B logging (runs already complete are skipped).
 set -eo pipefail
-ulimit -c 0
-PY=/work/tesi_cmininno/envs/insid3/bin/python   # explicit: the login profile puts tesi_venv first on PATH
-unset VIRTUAL_ENV
-export PATH=/work/tesi_cmininno/envs/insid3/bin:$PATH
-export PYTHONUNBUFFERED=1
+SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Command=\([^ ]*\).*/\1/p')}; SCRIPT=${SCRIPT:-$0}
+source "$(dirname "$SCRIPT")/slurm/env.sh"
+use_insid3
+bound_malloc
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-8}
-# glibc keeps the freed per-frame temporaries (full-resolution one-hot maps, 150 cell x method per frame)
-# instead of returning them: RSS grew past 48 GB before frame 200 (job 252248; malloc_trim drops 25 GB to
-# 1 GB). A fixed mmap threshold returns them: 5.7 GB peak on the same run (job 252432).
-export MALLOC_MMAP_THRESHOLD_=1048576
-export MALLOC_TRIM_THRESHOLD_=16777216
-cd /homes/cmininno/tesi/sss-insid3
 $PY scripts/insid3/evaluate.py "$@" --device cpu

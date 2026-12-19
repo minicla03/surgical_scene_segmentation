@@ -9,7 +9,7 @@
 dataset: cholec_seg8k
 split: fold0                  # manifest {dataset}_{split}.json and benchmark split
 eval_split: test              # frames are taken from this set
-manifest_dir: /work/tesi_cmininno/insid3/manifests
+manifest_dir: ${insid3_path:manifests}
 experiment_config: configs/insid3/experiment.yaml   # insid3 (paper defaults) and probe sections reused from here
 
 draw: 0                       # one draw of the manifest: latency does not depend on which draw beyond the content
@@ -43,6 +43,10 @@ encoder_hparams:
   tau: 0.6
   alpha: 0.2
   s_frac: 0.48828125
+
+# Positional basis of the study encoders: eval = encoder in eval mode, as in the published timings (job 253014);
+# official = as the official constructor builds it, the one of the accuracy runs. Not a factor of the latency.
+encoder_basis: eval
 
 encode_batch: 8               # reference encoding (setup, not per frame)
 seed: 0

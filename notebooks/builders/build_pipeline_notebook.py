@@ -1,6 +1,6 @@
 """Writes notebooks/insid3_pipeline_analysis.ipynb (cells defined here, outputs filled by executing it).
 
-    python scripts/insid3/build_pipeline_notebook.py
+    python notebooks/builders/build_pipeline_notebook.py
     jupyter nbconvert --to notebook --execute --inplace notebooks/insid3_pipeline_analysis.ipynb
 """
 from pathlib import Path

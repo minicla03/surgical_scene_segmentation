@@ -28,8 +28,6 @@ from typing import Any, Sequence
 
 import numpy as np
 
-PROTOCOLS = ("per_class", "frame_budget")
-
 
 @dataclass(frozen=True)
 class Frame:

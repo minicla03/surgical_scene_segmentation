@@ -10,35 +10,21 @@ also in the split's validation or test set.
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
-from hydra import compose, initialize_config_dir
-from hydra.utils import instantiate
-from omegaconf import OmegaConf
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from src.datasets.split_config import create_split_kwargs  # noqa: E402
-from src.datasets.validation import compute_sample_counts, get_class_names, get_samples  # noqa: E402
+from src.datasets.validation import compute_sample_counts, get_samples  # noqa: E402
+from src.insid3.bookkeeping import git_commit  # noqa: E402
+from src.insid3.context import BenchmarkContext  # noqa: E402
+from src.insid3.params import load_config  # noqa: E402
 from src.insid3.references import build_frames, build_manifest, frame_identity  # noqa: E402
 
 SCRIPT_VERSION = 1
-
-
-def _git_commit() -> str:
-    try:
-        return subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    except Exception:  # noqa: BLE001
-        return "unknown"
-
-
-def _benchmark_cfg(dataset: str):
-    with initialize_config_dir(version_base=None, config_dir=str(ROOT / "configs")):
-        return compose(config_name="config", overrides=[f"dataset=baseline/{dataset}", f"training=baseline/{dataset}"])
 
 
 def pixel_counts(dataset, name: str, samples, cache_dir: Path) -> dict[int, tuple[np.ndarray, int]]:
@@ -61,38 +47,29 @@ def pixel_counts(dataset, name: str, samples, cache_dir: Path) -> dict[int, tupl
 
 
 def main() -> None:
-    cfg = OmegaConf.merge(OmegaConf.load(ROOT / "configs" / "insid3" / "references.yaml"),
-                          OmegaConf.from_cli(sys.argv[1:]))
+    cfg = load_config("references", sys.argv[1:])
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    commit = _git_commit()
+    commit = git_commit(ROOT)
     for name in cfg.datasets:
-        bcfg = _benchmark_cfg(name)
-        dataset = instantiate(bcfg.data.dataset)
-        samples = get_samples(dataset)
-        class_names = get_class_names(dataset)
-        excluded = set(bcfg.data.get("excluded_classes") or [])
-        evaluable = [c for c in class_names if c not in excluded and "background" not in c.lower()]
-        counts = pixel_counts(dataset, name, samples, Path(cfg.counts_cache))
-
-        split_cfg = bcfg.data.split
-        folds = range(int(split_cfg.get("n_folds", 4))) if split_cfg.strategy == "kfold" else [None]
-        for fold in folds:
-            split_name = "official" if fold is None else f"fold{fold}"
-            kwargs = create_split_kwargs(split_cfg, int(bcfg.experiment.seed), fold_index=fold)
-            train, val, test = dataset.create_split(**kwargs)
-            pool = build_frames(name, samples, [int(i) for i in train.indices], counts)
-            held_out = [int(i) for s in (val, test) if s is not None for i in s.indices]
+        base = BenchmarkContext.load(name)
+        samples = get_samples(base.dataset)
+        class_names, evaluable = base.class_names, base.evaluable
+        counts = pixel_counts(base.dataset, name, samples, Path(cfg.counts_cache))
+        for split_name in base.split_names:
+            context = base.with_split(split_name)
+            pool = build_frames(name, samples, context.subsets["train"], counts)
+            held_out = [i for k in ("val", "test") for i in context.subsets[k] or []]
             held = build_frames(name, samples, held_out, counts)
             leak_frames = {f.frame_id for f in pool} & {f.frame_id for f in held}
             leak_groups = {f.group for f in pool} & {f.group for f in held}
             if leak_frames or leak_groups:
                 raise RuntimeError(f"{name}/{split_name}: pool overlaps validation/test "
                                    f"({len(leak_frames)} frames, groups {sorted(leak_groups)})")
-            test_frames = build_frames(name, samples, [int(i) for i in test.indices], counts)
+            test_frames = build_frames(name, samples, context.subsets["test"], counts)
             header = {
                 "script": "scripts/insid3/extract_references.py", "script_version": SCRIPT_VERSION,
-                "git_commit": commit, "split_kwargs": kwargs,
+                "git_commit": commit, "split_kwargs": context.split_kwargs,
                 "pool_groups": sorted({f.group for f in pool}),
                 "test": {"frames": len(test_frames), "groups": sorted({f.group for f in test_frames}),
                          "frames_with_class": {c: sum(1 for f in test_frames if f.areas[class_names.index(c)] > 0)

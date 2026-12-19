@@ -6,9 +6,9 @@ exactly as start_experiment.py builds it from each dataset's training config, wi
 predictions and targets (structured blobs, not just noise, so that HD95 / ASSD are meaningful),
 and writes every metric to JSON. Run it in both envs and compare with ``--compare``.
 
-    <env-a>/python scripts/insid3/metric_env_check.py --out a.json
-    <env-b>/python scripts/insid3/metric_env_check.py --out b.json
-    python scripts/insid3/metric_env_check.py --compare a.json b.json
+    <env-a>/python scripts/insid3/checks/metric_env_check.py --out a.json
+    <env-b>/python scripts/insid3/checks/metric_env_check.py --out b.json
+    python scripts/insid3/checks/metric_env_check.py --compare a.json b.json
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import math
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 DATASETS = {  # name: (num_classes, excluded class ids, height, width)
@@ -52,16 +52,14 @@ def _maps(num_classes: int, h: int, w: int, n_images: int, seed: int):
 def run(out: Path) -> None:
     import numpy as np
     import torch
-    from hydra import compose, initialize_config_dir
     from hydra.utils import instantiate
 
+    from src.insid3.context import benchmark_cfg
     from src.metrics.metric_manager import MetricManager
 
     results = {"env": {"torch": torch.__version__, "numpy": np.__version__}}
     for name, (num_classes, excluded, h, w) in DATASETS.items():
-        with initialize_config_dir(version_base=None, config_dir=str(ROOT / "configs")):
-            cfg = compose(config_name="config", overrides=[f"dataset=baseline/{name}", f"training=baseline/{name}"])
-        metrics = {k: instantiate(v) for k, v in cfg.evaluation.metrics.items()}
+        metrics = {k: instantiate(v) for k, v in benchmark_cfg(name).evaluation.metrics.items()}
         mm = MetricManager(metrics=metrics, num_classes=num_classes, dataset_name=name,
                            excluded_classes=excluded)
         targets, preds = _maps(num_classes, h, w, n_images=12, seed=0)

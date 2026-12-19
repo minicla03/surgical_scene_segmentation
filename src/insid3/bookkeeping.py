@@ -51,6 +51,11 @@ def git_commit(path: Path) -> str:
         return "unknown"
 
 
+def jsonable(obj: Any) -> Any:
+    """``obj`` as it comes back from a JSON file (tuples -> lists, other types -> str)."""
+    return json.loads(json.dumps(obj, default=str))
+
+
 def fingerprint_id(fingerprint: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(fingerprint, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
