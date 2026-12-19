@@ -15,77 +15,57 @@ metrics (``dice``, ``dice_classwise``, ``dice_acc``, ``iou*``) come from the sam
 on the background plus the queried classes: in the ``per_class`` protocol every foreground class is
 queried, so they match the supervised evaluation.
 
-  python scripts/insid3/supervised_comparison.py --out /work/tesi_cmininno/insid3/comparison/test \
+  python scripts/insid3/reports/supervised_comparison.py --out /work/tesi_cmininno/insid3/comparison/test \
       --confusion /work/tesi_cmininno/insid3/confusion/test [--wandb] [--report]
 """
 from __future__ import annotations
 
 import argparse
-import glob
-import json
-import math
-import re
-from collections import defaultdict
+import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-RUNS = Path("/work/tesi_cmininno/insid3/runs")
-BASELINES = Path("/work/tesi_cmininno/insid3/baselines")
-DATASETS = {
-    "cholec_seg8k": "cholec_seg8k_fold*_test*",
-    "dsad": "dsad_official_test*",
-    "sarrarp50": "sarrarp50_official_test*",
-}
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from src.insid3 import paths  # noqa: E402
+from src.insid3.context import benchmark_cfg  # noqa: E402
+from src.insid3.results import find_baselines, find_runs, result_records, study_datasets  # noqa: E402
+from src.insid3.tables import class_key, is_number  # noqa: E402
+
 METRICS = ["paper_miou", "dice", "dice_classwise", "dice_acc", "iou", "iou_classwise", "iou_acc"]
-CELL = re.compile(r"^(?P<protocol>[a-z_]+)/d(?P<draw>\d+)/n(?P<n>\d+)$")
-WANDB = {"entity": "mininnoclaudio-unimore", "project": "surgical_scene_segmentation",
-         "id": "insid3-vs-supervised-test"}
+WANDB_RUN = "insid3-vs-supervised-test"
 
 
 def _num(v):
     return float("nan") if v is None else float(v)
 
 
-def insid3_rows(dataset: str):
-    """One row per (run dir, protocol, N, method, draw): metrics, paper IoU per class, Dice per class."""
+def metric_columns(paper_miou, paper_iou: dict, metrics: dict, per_class: dict) -> dict[str, float]:
+    """Headline metrics, paper IoU per class and Dice per class, the same for INSID3 and the baselines."""
+    row = {"paper_miou": _num(paper_miou)}
+    row.update({k: _num(metrics.get(k)) for k in METRICS[1:]})
+    row.update({f"paper_iou/{c}": _num(v) for c, v in paper_iou.items()})
+    row.update({f"dice/{k[len('dice_class_'):]}": _num(v) for k, v in per_class.items() if k.startswith("dice_class_")})
+    return row
+
+
+def insid3_rows(dataset: str) -> list[dict]:
+    """One row per (unit, protocol, N, method, draw); the n5 runs share the unit of their main run."""
+    return [{"dataset": dataset, "family": "INSID3", "model": r.method, "protocol": r.cell.protocol, "N": r.cell.n,
+             "unit": r.unit, "draw": r.cell.draw,
+             **metric_columns(r.data["paper"]["miou"], r.data["paper"]["iou"], r.data["metrics"], r.data["per_class"])}
+            for r in result_records(find_runs(paths.RUNS, dataset))]
+
+
+def baseline_rows(dataset: str) -> list[dict]:
     rows = []
-    for results in sorted(glob.glob(str(RUNS / DATASETS[dataset] / "*" / "eval" / "results.json"))):
-        unit = Path(results).parents[2].name.replace("_n5", "")   # n5 runs merge with their main run dir
-        for cell, by_method in json.loads(Path(results).read_text()).items():
-            m = CELL.match(cell)
-            if not m:
-                continue
-            for method, r in by_method.items():
-                row = {"dataset": dataset, "family": "INSID3", "model": method, "protocol": m["protocol"],
-                       "N": int(m["n"]), "unit": unit, "draw": int(m["draw"]),
-                       "paper_miou": _num(r["paper"]["miou"])}
-                row.update({k: _num(r["metrics"].get(k)) for k in METRICS[1:]})
-                row.update({f"paper_iou/{c}": _num(v) for c, v in r["paper"]["iou"].items()})
-                row.update({f"dice/{k[len('dice_class_'):]}": _num(v) for k, v in r["per_class"].items()
-                            if k.startswith("dice_class_")})
-                rows.append(row)
+    for b in find_baselines(paths.BASELINES, dataset):
+        columns = metric_columns(b.meta["paper_miou"], b.meta["paper_iou"], b.meta["metrics"], b.meta["per_class"])
+        rows.append({"dataset": dataset, "family": "supervised", "model": b.model, "protocol": "-", "N": -1, "unit": b.unit,
+                     "draw": 0, "paper_miou": columns.pop("paper_miou"), "lr": b.meta.get("lr"),
+                     "wandb_run_id": b.meta.get("wandb_run_id"), **columns})
     return rows
-
-
-def baseline_rows(dataset: str):
-    rows = []
-    for meta in sorted((BASELINES / dataset).glob("*/*/meta.json")):
-        b = json.loads(meta.read_text())
-        row = {"dataset": dataset, "family": "supervised", "model": meta.parents[1].name, "protocol": "-",
-               "N": -1, "unit": meta.parent.name, "draw": 0, "paper_miou": _num(b["paper_miou"]),
-               "lr": b.get("lr"), "wandb_run_id": b.get("wandb_run_id")}
-        row.update({k: _num(b["metrics"].get(k)) for k in METRICS[1:]})
-        row.update({f"paper_iou/{c}": _num(v) for c, v in b["paper_iou"].items()})
-        row.update({f"dice/{k[len('dice_class_'):]}": _num(v) for k, v in b["per_class"].items()
-                    if k.startswith("dice_class_")})
-        rows.append(row)
-    return rows
-
-
-def _key(name: str) -> str:
-    return name.lower().replace(" ", "_").replace("-", "_")
 
 
 def summarise(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -100,7 +80,7 @@ def summarise(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     per_class = per_unit.groupby(keys, dropna=False)[[c for c in value_cols if "/" in c]].mean()
     long = per_class.reset_index().melt(id_vars=keys, var_name="metric_class", value_name="value").dropna()
     long[["metric", "class"]] = long["metric_class"].str.split("/", n=1, expand=True)
-    long["class"] = long["class"].map(_key)
+    long["class"] = long["class"].map(class_key)
     long = long.groupby(keys + ["metric", "class"], dropna=False)["value"].mean().reset_index()
     return main, long
 
@@ -120,7 +100,7 @@ def markdown(main: pd.DataFrame, methods: list[str], ns: list[int]) -> str:
 
 
 def _nz(v):
-    return 0.0 if v is None or (isinstance(v, float) and math.isnan(v)) else v
+    return v if is_number(v) else 0.0
 
 
 LABELS = {"insid3_crf": "INSID3 (CRF)", "insid3_bilinear": "INSID3 (bilinear)", "probe": "linear probe"}
@@ -172,7 +152,8 @@ def plot_curves(main: pd.DataFrame, out: Path, methods: list[str]) -> list[Path]
 
 def log_wandb(main, per_class, confusion: Path | None, curves: list[Path] = ()):
     import wandb  # noqa: PLC0415
-    run = wandb.init(entity=WANDB["entity"], project=WANDB["project"], id=WANDB["id"], resume="allow",
+    cfg = benchmark_cfg().logging.wandb
+    run = wandb.init(entity=cfg.entity, project=cfg.project, id=WANDB_RUN, resume="allow",
                      name="INSID3 vs supervised (test)", job_type="comparison",
                      tags=["insid3", "comparison", "test"], config={"metrics": METRICS})
     payload = {"comparison/main": wandb.Table(dataframe=main.round(4)),
@@ -181,20 +162,21 @@ def log_wandb(main, per_class, confusion: Path | None, curves: list[Path] = ()):
         payload[f"comparison/{dataset}"] = wandb.Table(dataframe=d.round(4))
     if confusion is not None:
         for png in sorted(confusion.glob("confusion_*.png")):
-            dataset = next(ds for ds in DATASETS if png.stem.startswith(f"confusion_{ds}"))
+            dataset = next(ds for ds in study_datasets() if png.stem.startswith(f"confusion_{ds}"))
             label = png.stem[len(f"confusion_{dataset}_"):]
             payload[f"confusion/{dataset}/{label}"] = wandb.Image(str(png))
     for png in curves:
         payload[f"curves/{png.stem[len('curve_'):]}"] = wandb.Image(str(png))
     run.log(payload)
     run.finish()
-    return f"https://wandb.ai/{WANDB['entity']}/{WANDB['project']}/runs/{WANDB['id']}"
+    return f"https://wandb.ai/{cfg.entity}/{cfg.project}/runs/{WANDB_RUN}"
 
 
 def make_report(out: Path, main: pd.DataFrame, text: str):
     import wandb_workspaces.reports.v2 as wr  # noqa: PLC0415
     datasets = sorted(main.dataset.unique())
-    runset = wr.Runset(entity=WANDB["entity"], project=WANDB["project"], name="comparison",
+    cfg = benchmark_cfg().logging.wandb
+    runset = wr.Runset(entity=cfg.entity, project=cfg.project, name="comparison",
                        query="INSID3 vs supervised (test)")
     blocks = [
         wr.MarkdownBlock(text=(
@@ -233,7 +215,7 @@ def make_report(out: Path, main: pd.DataFrame, text: str):
         blocks += [wr.H3(text=ds), wr.PanelGrid(runsets=[runset], panels=[
             wr.MediaBrowser(media_keys=[f"confusion/{ds}"], num_columns=3, layout=wr.Layout(x=0, y=0, w=24, h=14))])]
     state = out / "report_url.txt"
-    report = wr.Report(entity=WANDB["entity"], project=WANDB["project"],
+    report = wr.Report(entity=cfg.entity, project=cfg.project,
                        title="INSID3 vs supervised: test (paper mIoU, Dice, confusion)",
                        description="Few-shot INSID3 / linear probe vs the supervised winners on the same test frames",
                        blocks=blocks)
@@ -250,7 +232,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--confusion", type=Path, default=None, help="output dir of confusion_summary.py")
-    ap.add_argument("--datasets", nargs="+", default=list(DATASETS))
+    ap.add_argument("--datasets", nargs="+", default=list(study_datasets()))
     ap.add_argument("--methods", nargs="+", default=["insid3_crf", "probe"], help="shown in the markdown")
     ap.add_argument("--n", type=int, nargs="+", default=[1, 5, 16], help="N shown in the markdown")
     ap.add_argument("--wandb", action="store_true")

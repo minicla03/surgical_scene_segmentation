@@ -16,4 +16,4 @@ SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Comman
 source "$(dirname "$SCRIPT")/../slurm/env.sh"
 use_insid3
 nvidia-smi -L
-$PY scripts/insid3/checks/check_fast_equivalence.py --out /homes/cmininno/tesi/logs/insid3_fasteq_${SLURM_JOB_ID}.json
+$PY scripts/insid3/checks/check_fast_equivalence.py --out $LOGS/insid3_fasteq_${SLURM_JOB_ID}.json

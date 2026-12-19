@@ -7,71 +7,52 @@ per-image matrices in ``counts.npz`` (``surgical_scene_segmentation/scripts/eval
 Both are taken on the benchmark's metric grid with the excluded classes removed; rows = ground
 truth, columns = prediction, row-normalised (recall on the diagonal).
 
-  python scripts/insid3/confusion_summary.py --out /work/tesi_cmininno/insid3/confusion/test
+  python scripts/insid3/reports/confusion_summary.py --out /work/tesi_cmininno/insid3/confusion/test
 """
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
 
-RUNS = Path("/work/tesi_cmininno/insid3/runs")
-BASELINES = Path("/work/tesi_cmininno/insid3/baselines")
-# dataset key of the baselines -> glob of the INSID3 run dirs on the test split (n5 runs included)
-DATASETS = {
-    "cholec_seg8k": "cholec_seg8k_fold*_test*",
-    "dsad": "dsad_official_test*",
-    "sarrarp50": "sarrarp50_official_test*",
-}
-CELL = re.compile(r"^(?P<protocol>[a-z_]+)/d(?P<draw>\d+)/n(?P<n>\d+)$")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from src.insid3 import paths  # noqa: E402
+from src.insid3.results import find_baselines, find_runs, result_records, study_datasets  # noqa: E402
+from src.insid3.tables import class_key  # noqa: E402
 
 
-def insid3_confusions(pattern: str, protocol: str, methods: list[str]):
-    """{(method, N): (summed k x k matrix, number of draws x folds)} and the layout's class info."""
-    out, info = {}, None
-    for results in sorted(glob.glob(str(RUNS / pattern / "*" / "eval" / "results.json"))):
-        run = Path(results).parent.parent
-        layout = json.loads((run / "layout.json").read_text())
-        this = {"class_names": layout["class_names"], "excluded": layout["excluded_classes"]}
-        if info is None:
-            info = this
-        elif info != this:
-            raise ValueError(f"class layout of {run} differs from the other runs")
-        for cell, by_method in json.loads(Path(results).read_text()).items():
-            m = CELL.match(cell)
-            if not m or m["protocol"] != protocol:
-                continue
-            for method in methods:
-                if method not in by_method:
-                    continue
-                conf = np.asarray(by_method[method]["confusion"], dtype=np.int64)
-                key = (method, int(m["n"]))
-                total, count = out.get(key, (0, 0))
-                out[key] = (total + conf, count + 1)
-    return out, info
+def same(values: list, what: str):
+    """The one value shared by all; None if there are none."""
+    if any(v != values[0] for v in values):
+        raise ValueError(f"{what} differ between evaluations")
+    return values[0] if values else None
+
+
+def insid3_confusions(dataset: str, protocol: str, methods: list[str]):
+    """{(method, N): (summed k x k matrix, number of draws x folds)} and the (class names, excluded ids) of the runs."""
+    out, runs = {}, find_runs(paths.RUNS, dataset)
+    classes = same([(r.layout["class_names"], r.layout["excluded_classes"]) for r in runs], f"{dataset}: classes")
+    for r in result_records(runs):
+        if r.cell.protocol == protocol and r.method in methods:
+            total, count = out.get((r.method, r.cell.n), (0, 0))
+            out[(r.method, r.cell.n)] = (total + np.asarray(r.data["confusion"], dtype=np.int64), count + 1)
+    return out, classes
 
 
 def baseline_confusions(dataset: str):
-    out, names = {}, None
-    for model_dir in sorted((BASELINES / dataset).glob("*")):
-        total, units = None, 0
-        for npz in sorted(model_dir.glob("*/counts.npz")):
-            with np.load(npz) as data:
-                conf = data["confusion"].sum(axis=0).astype(np.int64)
-                cn = [str(c) for c in data["class_names"]]
-            if names is None:
-                names = cn
-            elif names != cn:
-                raise ValueError(f"class names of {npz} differ")
-            total = conf if total is None else total + conf
-            units += 1
-        if total is not None:
-            out[model_dir.name] = (total, units)
-    return out, names
+    """{model: (summed matrix, number of folds / seeds)} and the (class names, excluded ids) of the baselines."""
+    out, classes = {}, []
+    for b in find_baselines(paths.BASELINES, dataset):
+        with np.load(b.counts) as data:
+            total, count = out.get(b.model, (0, 0))
+            out[b.model] = (total + data["confusion"].sum(axis=0).astype(np.int64), count + 1)
+            classes.append(([str(c) for c in data["class_names"]], b.meta["excluded_classes"]))
+    return out, same(classes, f"{dataset}: baseline classes")
 
 
 def reduce(conf: np.ndarray, keep: list[int], excluded: list[int]) -> np.ndarray:
@@ -116,7 +97,7 @@ def plot(norm: np.ndarray, names: list[str], cols: list[str], title: str, path: 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--datasets", nargs="+", default=list(DATASETS))
+    ap.add_argument("--datasets", nargs="+", default=list(study_datasets()))
     ap.add_argument("--protocol", default="per_class")
     ap.add_argument("--methods", nargs="+", default=["insid3_crf", "probe"])
     ap.add_argument("--n", type=int, nargs="+", default=[1, 5, 16], help="N values plotted (all are saved)")
@@ -124,21 +105,15 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     summary = {}
     for dataset in args.datasets:
-        ins, info = insid3_confusions(DATASETS[dataset], args.protocol, args.methods)
-        base, base_names = baseline_confusions(dataset)
-        if info is None and not base:
+        ins, classes = insid3_confusions(dataset, args.protocol, args.methods)
+        base, base_classes = baseline_confusions(dataset)
+        if not ins and not base:
             print(f"{dataset}: nothing evaluated yet")
             continue
-        names = info["class_names"] if info else base_names
-        excluded = info["excluded"] if info else []
-        if base_names is not None and [n.lower().replace(" ", "_").replace("-", "_") for n in base_names] != \
-                [n.lower().replace(" ", "_").replace("-", "_") for n in names]:
-            raise ValueError(f"{dataset}: class names of INSID3 {names} and baselines {base_names} differ")
-        if base:
-            base_excl = {tuple(json.loads(p.read_text())["excluded_classes"])
-                         for p in (BASELINES / dataset).glob("*/*/meta.json")}
-            if base_excl != {tuple(excluded)}:
-                raise ValueError(f"{dataset}: excluded classes {excluded} vs baselines {base_excl}")
+        names, excluded = classes or base_classes
+        if ins and base:
+            same([([class_key(n) for n in c], list(e)) for c, e in (classes, base_classes)],
+                 f"{dataset}: classes of INSID3 and of the baselines")
         keep = [c for c in range(len(names)) if c not in excluded]
         kept = [names[c] for c in keep]
         entries = {f"INSID3 {m} N={n}": (conf, cnt) for (m, n), (conf, cnt) in sorted(ins.items())}

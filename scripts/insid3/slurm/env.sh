@@ -8,6 +8,9 @@
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 INSID3_ENV=${INSID3_ENV:-/work/tesi_cmininno/envs/insid3}
 TESI_VENV=${TESI_VENV:-/homes/cmininno/tesi/tesi_venv}
+UMAMBA_ENV=${UMAMBA_ENV:-/work/tesi_cmininno/envs/umamba}
+INSID3_WORK=${INSID3_WORK:-/work/tesi_cmininno/insid3}      # as WORK in src/insid3/paths.py
+LOGS=${LOGS:-/homes/cmininno/tesi/logs}
 PY=$INSID3_ENV/bin/python                # explicit: the login profile puts tesi_venv first on PATH
 ulimit -c 0
 cd "$REPO" || exit 1

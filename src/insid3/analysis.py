@@ -32,6 +32,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from src.insid3.protocols import Cell
+from src.insid3.results import Run
+
 B_DEFAULT = 10_000
 SEED = 0
 MAIN_INSID3 = "insid3_crf"
@@ -101,6 +104,26 @@ def split_data(dataset: str, split: str, layout: dict, image_counts: pd.DataFram
     return SplitData(dataset, split, cells, methods, videos, names, evaluable, queried, dice_sum, dice_n, acc, paper)
 
 
+def load_split(runs: list[Run]) -> tuple[SplitData, dict]:
+    """One (dataset, split) from its run or several (main run + extra-N runs, e.g. the N=5 amendment): their
+    cells are disjoint, their test frames, classes and methods identical. Also returns the merged results."""
+    main, where = runs[0], f"{runs[0].config['dataset']}/{runs[0].split}"
+    frames, layout, results = main.table("frames"), dict(main.layout), dict(main.results)
+    for run in runs[1:]:
+        if set(run.table("frames").frame_id) != set(frames.frame_id):
+            raise ValueError(f"{where}: {run.path} has other test frames than {main.path}")
+        for key in ("class_names", "methods", "excluded_classes", "background"):
+            if run.layout[key] != layout[key]:
+                raise ValueError(f"{where}: {run.path} differs from {main.path} in {key}")
+        if set(run.layout["cells"]) & set(layout["cells"]):
+            raise ValueError(f"{where}: {run.path} repeats cells of another run directory")
+        layout["cells"] = layout["cells"] + run.layout["cells"]
+        layout["queries"] = {**layout["queries"], **run.layout["queries"]}
+        results.update(run.results)
+    counts = [pd.concat([r.table(t) for r in runs], ignore_index=True) for t in ("image_counts", "paper_counts")]
+    return split_data(main.config["dataset"], main.split, layout, *counts, frames), results
+
+
 def _ratio(num, den):
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(den > 0, num / np.where(den > 0, den, 1), np.nan)
@@ -131,30 +154,33 @@ def metrics_from_weights(d: SplitData, w: np.ndarray) -> dict[str, np.ndarray]:
     return {k: v[0] if v.shape[0] == 1 else v for k, v in out.items()}
 
 
-def parse_cell(cell: str) -> tuple[str, int, int]:
-    protocol, d, n = cell.split("/")
-    return protocol, int(d[1:]), int(n[1:])
-
-
 def check_grid(splits: list[SplitData], expected: dict[str, list[str]], protocols, n_list, draws) -> list[str]:
     """Missing (dataset, split, protocol, N, draw) cells; empty list if the grid is complete."""
-    have = {(s.dataset, s.split, *parse_cell(c)) for s in splits for c in s.cells}
+    have = {(s.dataset, s.split, Cell.parse(c)) for s in splits for c in s.cells}
     missing = []
     for ds, sp_list in expected.items():
         for sp in sp_list:
             for p in protocols:
                 for n in n_list:
                     for r in range(draws):
-                        if (ds, sp, p, r, n) not in have:
+                        if (ds, sp, Cell(p, r, n)) not in have:
                             missing.append(f"{ds}/{sp}/{p}/n{n}/d{r}")
     return missing
 
 
 def _draw_average(d: SplitData, values: np.ndarray, protocol: str, n: int) -> np.ndarray:
     """Mean over draws of the cells (protocol, n): values (..., cells, methods) -> (..., methods)."""
-    idx = [i for i, c in enumerate(d.cells) if parse_cell(c)[0] == protocol and parse_cell(c)[2] == n]
+    idx = [i for i, c in enumerate(map(Cell.parse, d.cells)) if (c.protocol, c.n) == (protocol, n)]
     with np.errstate(invalid="ignore"):
         return np.nanmean(values[..., idx, :], axis=-2)
+
+
+def bootstrap_weights(rng: np.random.Generator, videos: int, b: int) -> np.ndarray:
+    """(b, videos): how many times each video is drawn in each replicate."""
+    drawn = rng.integers(0, videos, size=(b, videos))
+    w = np.zeros((b, videos))
+    np.add.at(w, (np.repeat(np.arange(b), videos), drawn.ravel()), 1)
+    return w
 
 
 def bootstrap_dataset(splits: list[SplitData], b: int = B_DEFAULT, seed: int = SEED):
@@ -165,7 +191,7 @@ def bootstrap_dataset(splits: list[SplitData], b: int = B_DEFAULT, seed: int = S
     """
     rng = np.random.default_rng(seed)
     methods = splits[0].methods
-    keys = sorted({(parse_cell(c)[0], parse_cell(c)[2]) for c in splits[0].cells})
+    keys = sorted({(c.protocol, c.n) for c in map(Cell.parse, splits[0].cells)})
     point = {m: {k: [] for k in keys} for m in METRICS}
     boot = {m: {k: [] for k in keys} for m in METRICS}
     for d in splits:
@@ -173,10 +199,7 @@ def bootstrap_dataset(splits: list[SplitData], b: int = B_DEFAULT, seed: int = S
             raise ValueError("methods differ between splits")
         nv = len(d.videos)
         p = metrics_from_weights(d, np.ones(nv))
-        draws_idx = rng.integers(0, nv, size=(b, nv))
-        w = np.zeros((b, nv))
-        np.add.at(w, (np.repeat(np.arange(b), nv), draws_idx.ravel()), 1)
-        bt = metrics_from_weights(d, w)
+        bt = metrics_from_weights(d, bootstrap_weights(rng, nv, b))
         for metric in METRICS:
             for key in keys:
                 point[metric][key].append(_draw_average(d, p[metric], *key))

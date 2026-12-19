@@ -21,7 +21,7 @@ bound_malloc
 CODE=$1; OUT=$2; PART=$3        # CODE: the worktree under test, not necessarily the one of this script
 cd "$CODE"
 nvidia-smi -L
-MANIFESTS=/work/tesi_cmininno/insid3/manifests_n5
+MANIFESTS=$INSID3_WORK/manifests_n5
 
 run() {   # runner on 8 targets, then its evaluation
     $PY insid3_experiment.py out_root="$OUT/runs" manifest_dir=$MANIFESTS limit_targets=8 draws=2 "n_list=[1,5,16]" \

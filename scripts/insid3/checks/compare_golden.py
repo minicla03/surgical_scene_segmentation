@@ -15,18 +15,20 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_runs import compare, differing_arrays  # noqa: E402
 
+ONLY = "*"        # --only: glob on the names of the run directories
 PARTS = ("runs", "calibration", "coco_val", "latency")
 
 
 def matched_dirs(before: Path, after: Path, problems: list[str]):
     """(name, before dir, after dir) of the single fingerprint directory under every name."""
     names = {p.name for root in (before, after) for p in root.iterdir() if p.is_dir()}
-    for name in sorted(names):
+    for name in sorted(n for n in names if fnmatch(n, ONLY)):
         dirs = [[d for d in (root / name).glob("*/") if d.is_dir()] for root in (before, after)]
         if [len(d) for d in dirs] != [1, 1]:
             problems.append(f"{before.name}/{name}: {len(dirs[0])} directories before, {len(dirs[1])} after")
@@ -68,8 +70,9 @@ def compare_runs_part(before: Path, after: Path, problems: list[str]) -> None:
             problems.append(f"{name}: results.json missing or different")
         tables = sorted((a / "eval").glob("*.parquet"))
         for t in tables:
-            if not pd.read_parquet(t).equals(pd.read_parquet(b / "eval" / t.name)):
-                problems.append(f"{name}: {t.name} differs")
+            other = b / "eval" / t.name
+            if not other.exists() or not pd.read_parquet(t).equals(pd.read_parquet(other)):
+                problems.append(f"{name}: {t.name} missing or different")
         print(f"evaluation: results.json and {len(tables)} tables compared")
 
 
@@ -117,11 +120,14 @@ def compare_latency(before: Path, after: Path, problems: list[str]) -> None:
 
 
 def main() -> int:
+    global ONLY
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("before", type=Path)
     ap.add_argument("after", type=Path)
     ap.add_argument("--parts", nargs="+", choices=PARTS, default=list(PARTS))
+    ap.add_argument("--only", default=ONLY, help="glob on the names of the run directories")
     args = ap.parse_args()
+    ONLY = args.only
     tools = dict(zip(PARTS, (compare_runs_part, compare_calibration, compare_coco_val, compare_latency)))
     problems: list[str] = []
     for part in args.parts:

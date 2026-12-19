@@ -51,8 +51,8 @@ if [[ "${BASELINES:-1}" == "1" ]]; then
         module load cuda/11.8
         source "$(conda info --base)/etc/profile.d/conda.sh"
         unset VIRTUAL_ENV PYTHONHOME PYTHONPATH
-        conda activate /work/tesi_cmininno/envs/umamba
-        /work/tesi_cmininno/envs/umamba/bin/python benchmark_inference.py "models_only=[u_mamba]" env_tag=umamba \
+        conda activate $UMAMBA_ENV
+        $UMAMBA_ENV/bin/python benchmark_inference.py "models_only=[u_mamba]" env_tag=umamba \
             run_dir="${RUN_DIR}" "${WB[@]}"
     )
 fi

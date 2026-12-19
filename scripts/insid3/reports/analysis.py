@@ -1,7 +1,7 @@
 """Pre-registered analysis of the INSID3 study (design doc 8.5; statistics: src/insid3/analysis.py).
 
-    python scripts/insid3/analysis.py                       # campaign: test split, refuses incomplete grids
-    python scripts/insid3/analysis.py --eval-split val --pilot --datasets cholec_seg8k --tag pilot
+    python scripts/insid3/reports/analysis.py                       # campaign: test split, refuses incomplete grids
+    python scripts/insid3/reports/analysis.py --eval-split val --pilot --datasets cholec_seg8k --tag pilot
 
 Finds, for every expected (dataset, split), the single evaluated run directory under the runs root
 (``eval/results.json`` present), checks that every (dataset, split, protocol, N, draw) cell exists,
@@ -20,58 +20,26 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from src.insid3.analysis import (B_DEFAULT, MAIN_INSID3, METRICS, bootstrap_dataset, check_grid, parse_cell,  # noqa: E402
-                                 comparison_table, curve_table, metrics_from_weights, protocol_table, split_data)
+from src.insid3 import paths  # noqa: E402
+from src.insid3.analysis import (B_DEFAULT, MAIN_INSID3, bootstrap_dataset, check_grid, comparison_table,  # noqa: E402
+                                 curve_table, load_split, metrics_from_weights, protocol_table)
+from src.insid3.params import load_config  # noqa: E402
+from src.insid3.protocols import Cell  # noqa: E402
+from src.insid3.results import find_runs, study_datasets  # noqa: E402
 
-EXPECTED = {"cholec_seg8k": ["fold0", "fold1", "fold2", "fold3"], "dsad": ["official"], "sarrarp50": ["official"]}
 TOL = 1e-5   # MetricManager works in float32
 
 
-def find_runs(runs_root: Path, eval_split: str, tag: str, expected: dict[str, list[str]]) -> dict:
-    found, problems = {}, []
-    for ds, splits in expected.items():
-        for sp in splits:
-            name = f"{ds}_{sp}_{eval_split}" + (f"_{tag}" if tag else "")
-            dirs = [p.parent.parent for p in (runs_root / name).glob("*/eval/results.json")]
-            if len(dirs) == 1:
-                found[(ds, sp)] = dirs[0]
-            elif len(dirs) > 1:
-                problems.append(f"{name}: {len(dirs)} evaluated run directories ({[d.name for d in dirs]})")
-    return found, problems
-
-
-def load_split(ds: str, sp: str, run_dirs):
-    """One (dataset, split) from one run directory or several (main run + extra-N runs, e.g. the
-    N=5 amendment): their cells are disjoint and their test frames, classes and methods identical."""
-    run_dirs = [run_dirs] if isinstance(run_dirs, Path) else list(run_dirs)
-    layouts, ics, pcs, frames, results = [], [], [], None, {}
-    for run_dir in run_dirs:
-        layout = json.loads((run_dir / "layout.json").read_text())
-        ev = run_dir / "eval"
-        fr = pd.read_parquet(ev / "frames.parquet")
-        if frames is None:
-            frames = fr
-        elif set(fr.frame_id) != set(frames.frame_id):
-            raise SystemExit(f"{ds}/{sp}: {run_dir} has other test frames than {run_dirs[0]}")
-        for key in ("class_names", "methods", "excluded_classes", "background"):
-            if layouts and layout[key] != layouts[0][key]:
-                raise SystemExit(f"{ds}/{sp}: {run_dir} differs from {run_dirs[0]} in {key}")
-        if set(layout["cells"]) & {c for lay in layouts for c in lay["cells"]}:
-            raise SystemExit(f"{ds}/{sp}: {run_dir} repeats cells of another run directory")
-        layouts.append(layout)
-        ics.append(pd.read_parquet(ev / "image_counts.parquet"))
-        pcs.append(pd.read_parquet(ev / "paper_counts.parquet"))
-        results.update(json.loads((ev / "results.json").read_text()))
-    layout = dict(layouts[0])
-    layout["cells"] = [c for lay in layouts for c in lay["cells"]]
-    layout["queries"] = {c: q for lay in layouts for c, q in lay["queries"].items()}
-    data = split_data(ds, sp, layout, pd.concat(ics, ignore_index=True), pd.concat(pcs, ignore_index=True), frames)
-    return data, results
+def campaign_runs(root: Path, eval_split: str, tag: str, expected: dict[str, list[str]], *, main: dict | None = None) -> dict:
+    """{(dataset, split): run} of one tag; ``main``: the runs that the runs of an extra tag must match one to one."""
+    found = {(ds, r.split): r for ds, splits in expected.items()
+             for r in find_runs(root, ds, eval_split=eval_split, tags=(tag or None,), splits=splits)}
+    if main is not None and found.keys() != main.keys():
+        raise SystemExit(f"runs tagged {tag} and main runs differ: {sorted(found.keys() ^ main.keys())}")
+    return found
 
 
 def check_against_results(data, results) -> list[str]:
@@ -123,9 +91,9 @@ def figure_curves(curves: pd.DataFrame, out: Path, banner: str) -> list[Path]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    exp = OmegaConf.load(ROOT / "configs" / "insid3" / "experiment.yaml")
+    exp = load_config("experiment")
     ap.add_argument("--runs-root", type=Path, default=Path(exp.out_root))
-    ap.add_argument("--out-root", type=Path, default=Path("/work/tesi_cmininno/insid3/analysis"))
+    ap.add_argument("--out-root", type=Path, default=paths.ANALYSIS)
     ap.add_argument("--eval-split", default="test")
     ap.add_argument("--tag", default="")
     ap.add_argument("--pilot", action="store_true", help="allow an incomplete grid; outputs labelled as pilot")
@@ -138,21 +106,13 @@ def main() -> int:
     if (args.datasets or args.eval_split != "test" or args.tag or args.bootstrap != B_DEFAULT) and not args.pilot:
         raise SystemExit("--datasets / --eval-split / --tag / --bootstrap change the pre-registered analysis: add --pilot")
 
-    expected = {d: s for d, s in EXPECTED.items() if not args.datasets or d in args.datasets}
-    found, problems = find_runs(args.runs_root, args.eval_split, args.tag, expected)
-    extra_found = {}
-    for extra in args.extra_tags:
-        tag = f"{args.tag}_{extra}" if args.tag else extra
-        ef, ep = find_runs(args.runs_root, args.eval_split, tag, expected)
-        problems += ep
-        problems += [f"{d}/{s}: {extra} run without a main run" for (d, s) in ef if (d, s) not in found]
-        problems += [f"{d}/{s}: no {extra} run" for (d, s) in found if (d, s) not in ef]
-        extra_found[extra] = ef
-    if problems:
-        raise SystemExit("ambiguous or incomplete runs:\n  " + "\n  ".join(problems))
-    dirs = {key: [run_dir] + [extra_found[e][key] for e in args.extra_tags] for key, run_dir in found.items()}
-    loaded = {key: load_split(*key, d) for key, d in dirs.items()}
-    n_list = sorted({parse_cell(c)[2] for d, _ in loaded.values() for c in d.cells} | set(exp.n_list))
+    expected = {d: info.splits for d, info in study_datasets(args.datasets or None).items()}
+    found = campaign_runs(args.runs_root, args.eval_split, args.tag, expected)
+    extra = [campaign_runs(args.runs_root, args.eval_split, "_".join(t for t in (args.tag, e) if t), expected, main=found)
+             for e in args.extra_tags]
+    runs = {key: [run] + [e[key] for e in extra] for key, run in found.items()}
+    loaded = {key: load_split(r) for key, r in runs.items()}
+    n_list = sorted({Cell.parse(c).n for d, _ in loaded.values() for c in d.cells} | set(exp.n_list))
     missing = check_grid([d for d, _ in loaded.values()], expected, list(exp.protocols), n_list, int(exp.draws))
     if missing and not args.pilot:
         raise SystemExit(f"incomplete grid, {len(missing)} cells missing (first: {missing[:5]}): refusing to run")
@@ -183,7 +143,7 @@ def main() -> int:
         df.to_csv(out / f"{key}.csv", index=False)
     figures = figure_curves(tables["curves"], out, banner)
 
-    inputs = {f"{d}/{s}": " + ".join(str(p) for p in ps) for (d, s), ps in dirs.items()}
+    inputs = {f"{d}/{s}": " + ".join(str(r.path) for r in rs) for (d, s), rs in runs.items()}
     lines = [f"# INSID3 analysis ({name})", ""]
     if banner:
         lines += [f"**{banner}.**", ""]
@@ -208,9 +168,8 @@ def main() -> int:
 
     if not args.no_wandb:
         import wandb  # noqa: PLC0415
-        from hydra import compose, initialize_config_dir  # noqa: PLC0415
-        with initialize_config_dir(version_base=None, config_dir=str(ROOT / "configs")):
-            wcfg = compose(config_name="config").logging.wandb
+        from src.insid3.context import benchmark_cfg  # noqa: PLC0415
+        wcfg = benchmark_cfg().logging.wandb
         digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:10]
         run = wandb.init(project=wcfg.project, entity=wcfg.entity, id=f"insid3-analysis-{name.replace('+', '-')}-{digest}",
                          resume="allow", name=f"insid3-analysis-{name}", job_type="insid3_analysis",

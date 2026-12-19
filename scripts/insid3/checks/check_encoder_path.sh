@@ -18,8 +18,8 @@ SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Comman
 source "$(dirname "$SCRIPT")/../slurm/env.sh"
 use_insid3
 K=${1:-8}
-OUT=${OUT:-/work/tesi_cmininno/insid3/runs_check/encoder_path}
-REF=${REF:-/work/tesi_cmininno/insid3/runs/dsad_official_test/3a905a327d0333c9}
+OUT=${OUT:-$INSID3_WORK/runs_check/encoder_path}
+REF=${REF:-$INSID3_WORK/runs/dsad_official_test/3a905a327d0333c9}
 nvidia-smi -L
 
 # the calibration and the COCO benchmark must debias with the same DINOv3-L basis as the official model

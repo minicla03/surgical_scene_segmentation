@@ -20,7 +20,7 @@ SCRIPT=${SLURM_JOB_ID:+$(scontrol show job "$SLURM_JOB_ID" | sed -n 's/^ *Comman
 source "$(dirname "$SCRIPT")/../slurm/env.sh"
 use_insid3
 nvidia-smi -L
-ROOT=/work/tesi_cmininno/insid3/test_runs/$SLURM_JOB_ID
+ROOT=$INSID3_WORK/test_runs/$SLURM_JOB_ID
 ARGS="dataset=dsad split=official eval_split=val limit_targets=5 draws=2 n_list=[1,4] tag=resumetest wandb.enabled=false"
 FAIL=0
 check() { if [ "$1" -ne "$2" ]; then echo "FAIL: $3 (exit $1, expected $2)"; FAIL=1; else echo "ok: $3"; fi; }

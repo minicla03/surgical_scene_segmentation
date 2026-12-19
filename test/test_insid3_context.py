@@ -26,6 +26,12 @@ PINNED = json.loads("""[
  ["sarrarp50", "official", 10, [], [384, 672], "ae161fcc8c324bdf",
   {"val": [2604, "24b2bf2e9269aedb"], "test": [3252, "6e127bf6519223ad"]}, "baee4e29c2c1ae55"]
 ]""")
+PINNED_CHOLEC = json.loads("""[
+ ["cholec_seg8k", "fold0", 13, [7, 8, 11, 12], null, "e0aea5f20694e9f1", {"val": [1040, "5097811457baf5c4"], "test": [1680, "0dbe046ccb0e01f0"]}, "0574a30d231f0ab0"],
+ ["cholec_seg8k", "fold1", 13, [7, 8, 11, 12], null, "9ee482600f23b40b", {"val": [1120, "fb467dca6dc435b5"], "test": [1440, "02a0201c3a4c20e8"]}, "45f8cbb10dbd585e"],
+ ["cholec_seg8k", "fold2", 13, [7, 8, 11, 12], null, "3d6604251da4762a", {"val": [800, "e9b92aa7d85d4917"], "test": [1440, "2c0e80512ba563fd"]}, "d745b1c475fa91bb"],
+ ["cholec_seg8k", "fold3", 13, [7, 8, 11, 12], null, "66d6431a6253e902", {"val": [880, "e31abefe8b738195"], "test": [1360, "f1f35719959a092a"]}, "02f50e2b3a7145e6"]
+]""")
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +39,8 @@ def contexts():
     return {}
 
 
-@pytest.mark.parametrize("pin", PINNED, ids=lambda p: f"{p[0]}-{p[1]}")
+@pytest.mark.parametrize("pin", PINNED + [pytest.param(p, marks=pytest.mark.slow) for p in PINNED_CHOLEC],   # reads every mask
+                         ids=lambda p: f"{p[0]}-{p[1]}")
 def test_context_and_queries_equal_the_old_code(contexts, pin):
     dataset, split, k, excluded, metric_size, kwargs, sets, queries = pin
     base = contexts.setdefault(dataset, BenchmarkContext.load(dataset))

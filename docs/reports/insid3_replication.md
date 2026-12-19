@@ -48,12 +48,12 @@ estimate of the spread between runs.
 
 ```bash
 # from the sss-insid3 worktree
-sbatch scripts/insid3/replicate_medical.sh                              # all runs, with and without CRF
-sbatch --export=ALL,VARIANTS=crf scripts/insid3/replicate_medical.sh    # only the runs with CRF
+sbatch scripts/insid3/checks/replicate_medical.sh                              # all runs, with and without CRF
+sbatch --export=ALL,VARIANTS=crf scripts/insid3/checks/replicate_medical.sh    # only the runs with CRF
 ```
 
 The data is in `/work/tesi_cmininno/insid3_data`, linked as `tesi/INSID3/data`, and the weights are linked into
-`tesi/INSID3/pretrain/`. `scripts/insid3/debug_crf.sh` checks that the CRF extension runs on the GPU.
+`tesi/INSID3/pretrain/`. `scripts/insid3/checks/debug_crf.sh` checks that the CRF extension runs on the GPU.
 
 ## Environment issues found and fixed
 

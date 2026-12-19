@@ -298,7 +298,7 @@ Next components, in this order. Each one is tested before the next starts.
    benchmark's configuration and resolution (cross-env equivalence already verified), plus the paper protocol
    (binary IoU on frames with the class), coverage and the correct-empty rate. Writes the raw per-image per-class
    table (TP/FP/FN) and logs one W&B run per cell with the fixed-frame qualitatives (section 8.7).
-4. **Pre-registered analysis** (`scripts/insid3/analysis.py`): written, tested on synthetic tables and committed
+4. **Pre-registered analysis** (`scripts/insid3/reports/analysis.py`): written, tested on synthetic tables and committed
    **before** the campaign. It refuses incomplete grids.
 5. **Validation pilot**: L2 sensitivity of the probe and a timing measurement of the runner on one split. The
    pilot fixes the walltime and job shape of the campaign.
@@ -332,6 +332,12 @@ moment and continue without redoing work, losing results or mixing results of di
   byte-identical to an uninterrupted run. A changed configuration must be refused.
 
 ### 9.2 Implementation notes (2026-12-07)
+
+> **Refactor of 2026-12-19.** The code was reorganised without changing the logic; who owns what is in
+> `docs/insid3/README.md`. The fingerprint holds the hashes of the code files, so a run started now gets a new
+> directory even with the same configuration. The older directories stay readable and can be evaluated again.
+> Old and new code gave identical outputs on runs, calibration, COCO val and latency (`scripts/insid3/checks/golden.sh`
+> and `compare_golden.py`), and the published tables were reproduced byte for byte.
 
 What was built for steps 1-2 (`insid3_experiment.py`, `src/insid3/{runner,probe,compose}.py`,
 `configs/insid3/experiment.yaml`, `scripts/insid3/run_experiment.sh`), and where it departs from the plan above.
@@ -380,7 +386,7 @@ What was built for steps 1-2 (`insid3_experiment.py`, `src/insid3/{runner,probe,
   `stop_after`, the paths and the encode batch are left out. The GPU model is recorded per target file.
   Campaign jobs ask for 45 GB GPUs (L40S, A40, RTX Pro 6000), because the debiased reference features
   (16 MB each, float32) stay on the GPU.
-- **Test.** `scripts/insid3/test_resume.sh` covers three cases:
+- **Test.** `scripts/insid3/checks/test_resume.sh` covers three cases:
   - a run stopped by `stop_after` and resumed, an uninterrupted run, and a run stopped by a real SIGUSR1 and
     resumed, which must hold identical arrays;
   - a run that meets a target file with a foreign fingerprint, which must refuse to continue.
@@ -741,10 +747,10 @@ its runs (paper values, official hub model) are the DINOv3-L row of the study.
   `optimistic_on`, and the provenance (`source`). `svd_components = round(s_frac x min(C, patches))`, as
   `Grid.ranks`. `dinov3_l.yaml` holds the paper values and serves only the equivalence check.
 - `insid3_experiment.py encoder=<name>`: the `insid3` block is replaced by the encoder's config, and the model is
-  built by `src/insid3/encoder_model.build_encoder_model`: the official `INSID3` around `encoders.DenseHub`, with
+  built by `src/insid3/model_factory.build_model`: the official `INSID3` around `encoders.DenseHub`, with
   `mask_refiner='crf'` and `resize_to_orig_size=True` as the campaign. Without `encoder` nothing changes (same
   code path, same fingerprint). With it the fingerprint gets an `encoder` block (spec, weight size, config, code
-  hashes of `encoder_model.py` and `encoders.py`).
+  hashes of `model_factory.py` and `encoders.py`).
 - Run directories `<dataset>_<split>_<eval>_<encoder>`; W&B tags `encoder_study`, `encoder_<name>` and
   `optimistic` where it applies; evaluation runs in the groups `insid3-<dataset>-<kind>-encoders`, apart from
   the DINOv3-L campaign. Evaluation needs `--manifest-dir /work/tesi_cmininno/insid3/manifests_n5`.
@@ -752,7 +758,7 @@ its runs (paper values, official hub model) are the DINOv3-L row of the study.
 ### 11.3 Checks before the campaign
 
 - **Equivalence:** `encoder=dinov3_l` (paper values) on the first 8 DSAD test targets must reproduce the existing
-  DSAD test run (official hub model, same code hashes, L40S) array for array: `scripts/insid3/check_encoder_path.sh`
+  DSAD test run (official hub model, same code hashes, L40S) array for array: `scripts/insid3/checks/check_encoder_path.sh`
   (job 256760: failed, positional basis built in eval mode, see 10.2.1; job 258728 after the fix: 8/8 identical).
 - **Smoke:** LemonFM s3 (ConvNeXt, stride 16) and SurgeNetXL-B (`svd_components` 0, no debiasing), 2 DSAD test
   targets each, probe included (jobs 256762, 256763).

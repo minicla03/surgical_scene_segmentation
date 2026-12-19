@@ -34,24 +34,20 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from src.insid3 import paths  # noqa: E402
-from src.insid3.bookkeeping import jsonable  # noqa: E402
 from src.insid3.compose import compose_insid3, conflict_stats  # noqa: E402
-from src.insid3.context import BenchmarkContext, load_manifest  # noqa: E402
+from src.insid3.context import BenchmarkContext  # noqa: E402
 from src.insid3.fast import FastINSID3  # noqa: E402
-from src.insid3.masks import to_metric_resolution, valid_mask  # noqa: E402
-from src.insid3.model_factory import build_model  # noqa: E402
-from src.insid3.params import Insid3Params  # noqa: E402
+from src.insid3.masks import to_metric_resolution  # noqa: E402
 from src.insid3.probe import ProbeFit  # noqa: E402
 from src.insid3.protocols import METHODS, PROBE, REFINERS, Cell, protocol  # noqa: E402
-from src.insid3.results import only_run_directory  # noqa: E402
-from src.insid3.run_identity import RunDirectory, flat_name, gpu_name, probe_file, target_file  # noqa: E402
-from src.insid3.runner import Runner  # noqa: E402
+from src.insid3.replay import fingerprint_of, load_target, run_context, run_model, run_references  # noqa: E402
+from src.insid3.results import Run, only_run_directory, run_at  # noqa: E402
+from src.insid3.run_identity import flat_name, gpu_name, probe_file, target_file  # noqa: E402
 
 
 def select_frames(run_dir: Path, layout: dict, draw: int, n: int, per_group: int) -> dict[str, str]:
@@ -62,7 +58,7 @@ def select_frames(run_dir: Path, layout: dict, draw: int, n: int, per_group: int
         step = max(1, len(ids) // (3 * per_group))
         return {f: "evenly spaced (run not evaluated)" for f in ids[::step][:3 * per_group]}
     c = pd.read_parquet(counts)
-    c = c[(c.cell == f"per_class/d{draw}/n{n}") & (c.method == "insid3_crf") & (c.class_id != layout["background"])]
+    c = c[(c.cell == Cell("per_class", draw, n).key()) & (c.method == "insid3_crf") & (c.class_id != layout["background"])]
     c = c.assign(iou=c.tp / (c.tp + c.fp + c.fn))
     per_frame = c.groupby("frame_id").iou.mean().sort_values()
     per_frame = per_frame[per_frame.index.isin(ids)]
@@ -102,28 +98,15 @@ def shrink(x: torch.Tensor | np.ndarray, size: tuple[int, int], mode: str) -> np
     return (out[0] if out.shape[0] == 1 else out.permute(1, 2, 0)).numpy()
 
 
-def trace_run(name: str, args, fast: FastINSID3, contexts: dict) -> list[dict]:
-    run_dir = only_run_directory(paths.RUNS / name)
-    layout = json.loads((run_dir / "layout.json").read_text())
-    fp = json.loads((run_dir / "fingerprint.json").read_text())
-    cfg = fp["config"]   # the model was built from this INSID3 configuration (main checks the runs share it)
-    if cfg["dataset"] not in contexts:
-        contexts[cfg["dataset"]] = BenchmarkContext.load(cfg["dataset"])
-    context = contexts[cfg["dataset"]].with_split(cfg["split"])
+def trace_run(run: Run, args, fast: FastINSID3, datasets: dict[str, BenchmarkContext]) -> list[dict]:
+    name, run_dir, layout, cfg = run.path.parent.name, run.path, run.layout, run.config
+    run_gpu = fingerprint_of(run)["gpu"]
+    context = datasets[cfg["dataset"]] = run_context(run, datasets.get(cfg["dataset"]))
     class_names = context.class_names
-    if class_names != layout["class_names"] or sorted(context.excluded) != layout["excluded_classes"]:
-        raise ValueError(f"{name}: classes differ from the run")
-    if jsonable(context.split_kwargs) != fp["split_kwargs"]:
-        raise ValueError(f"{name}: split arguments differ from the run")
-    _, manifest = load_manifest(paths.MANIFESTS, cfg["dataset"], cfg["split"], sha256=fp["manifest_sha256"])
-
     frames = select_frames(run_dir, layout, args.draw, max(args.n), args.per_group)
     per_class = protocol("per_class")
     cells = [Cell("per_class", args.draw, n) for n in args.n]
-    runner = Runner(fast=fast, context=context, manifest=manifest, cells=cells,
-                    targets=[context.index_of[f] for f in frames], run=RunDirectory(args.out / "_unused", fp),
-                    probe_cfg=cfg["probe"])
-    runner.encode_references(batch_size=8)
+    runner = run_references(run, context, fast, cells, list(frames))
     probes = {}
     for key in runner.probe_jobs():
         state = torch.load(probe_file(run_dir, key), map_location="cpu", weights_only=True)
@@ -134,20 +117,16 @@ def trace_run(name: str, args, fast: FastINSID3, contexts: dict) -> list[dict]:
     gpu = gpu_name()
     index = []
     for frame_id, why in frames.items():
-        s = context.sample(frame_id)
-        gt = torch.from_numpy(np.asarray(s["mask"]).astype(np.int64)).to(fast.model.device)
-        native = tuple(gt.shape[-2:])
-        valid = valid_mask(gt, len(class_names), context.excluded)
+        target = load_target(context, fast, frame_id)
+        s, gt, valid, state, native = target.sample, target.gt, target.valid, target.state, target.native
         scale = min(1.0, args.max_side / max(native))
         small = (max(1, round(native[0] * scale)), max(1, round(native[1] * scale)))
-        image, orig = fast.load_image(Image.fromarray(s["image"]))
-        state = fast.prepare_target(image, orig)
         arrays = {"image": shrink(s["image"], small, "bilinear").astype(np.uint8),
                   "gt": shrink(gt, small, "nearest").astype(np.uint8),
                   "pca_feat": pca_rgb(state.feat), "pca_deb": pca_rgb(state.feat_deb),
                   "clusters": state.labels.cpu().numpy().astype(np.int32)}
         meta = {"frame_id": frame_id, "why": why, "native": list(native), "stored": list(small),
-                "num_clusters": state.num_clusters, "gpu": gpu, "run_gpu": fp["gpu"], "cells": {}}
+                "num_clusters": state.num_clusters, "gpu": gpu, "run_gpu": run_gpu, "cells": {}}
         stored = None
         tf = target_file(run_dir, frame_id)
         if tf.exists():
@@ -245,16 +224,14 @@ def main():
     ap.add_argument("--per-group", type=int, default=2, help="worst / median / best frames per run")
     ap.add_argument("--max-side", type=int, default=640, help="longest side of the stored native-size arrays")
     args = ap.parse_args()
-    configs = {json.dumps(json.loads((only_run_directory(paths.RUNS / n) / "fingerprint.json").read_text())["config"]["insid3"],
-                          sort_keys=True) for n in args.runs}
-    if len(configs) != 1:
-        raise ValueError(f"the runs use different INSID3 configurations: {configs}")
-    torch.manual_seed(0)
-    fast = FastINSID3(build_model(params=Insid3Params.from_config(json.loads(configs.pop()))))
+    runs = [run_at(only_run_directory(paths.RUNS / n)) for n in args.runs]
+    if any(r.config["insid3"] != runs[0].config["insid3"] or r.encoder != runs[0].encoder for r in runs):
+        raise ValueError("the runs use different INSID3 configurations")
+    fast = run_model(runs[0])
     args.out.mkdir(parents=True, exist_ok=True)
-    contexts: dict[str, BenchmarkContext] = {}
-    for name in args.runs:
-        trace_run(name, args, fast, contexts)
+    datasets: dict[str, BenchmarkContext] = {}
+    for run in runs:
+        trace_run(run, args, fast, datasets)
 
 
 if __name__ == "__main__":

@@ -13,13 +13,61 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
 import numpy as np
+from omegaconf import OmegaConf
 
 from src.insid3.evaluation import CellResult
+from src.insid3.params import load_config
 from src.insid3.protocols import Cell
 from src.insid3.run_identity import run_name
 
 EVAL_TABLES = ("image_counts", "paper_counts", "diagnostics", "conflicts", "frames")
 MAIN_AND_N5 = (None, "n5")
+
+
+@dataclass(frozen=True)
+class StudyDataset:
+    """What the reports say about a dataset (``configs/insid3/datasets.yaml``)."""
+
+    name: str
+    title: str
+    splits: list[str]
+    baselines: dict[str, str]           # folder -> name shown
+    baseline_units: dict[str, Any]      # repeated trainings: {n: 4, name: folds}
+    leave_out: str | None = None        # class also reported without
+
+
+def study_datasets(names: Iterable[str] | None = None) -> dict[str, StudyDataset]:
+    """Datasets of the study in the order of the file, or the named ones."""
+    known = OmegaConf.to_container(load_config("datasets"))
+    return {n: StudyDataset(name=n, **known[n]) for n in (known if names is None else names)}
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """One supervised training re-evaluated on the same test frames (``scripts/eval_test_counts.py``)."""
+
+    path: Path
+
+    @property
+    def model(self) -> str:
+        return self.path.parent.name
+
+    @property
+    def unit(self) -> str:
+        """Fold or seed."""
+        return self.path.name
+
+    @property
+    def counts(self) -> Path:
+        return self.path / "counts.npz"
+
+    @cached_property
+    def meta(self) -> dict[str, Any]:
+        return json.loads((self.path / "meta.json").read_text())
+
+
+def find_baselines(root: Path, dataset: str, model: str = "*") -> list[Baseline]:
+    return [Baseline(p.parent) for p in sorted((Path(root) / dataset).glob(f"{model}/*/meta.json"))]
 
 
 @dataclass(frozen=True)
@@ -54,9 +102,15 @@ class Run:
         """``results.json``: {cell: {method: metrics}}."""
         return json.loads((self.path / "eval" / "results.json").read_text())
 
-    def table(self, name: str):
+    def table(self, name: str, methods: Sequence[str] | None = None):
+        """One of ``EVAL_TABLES``; ``methods``: only their rows."""
         import pandas as pd  # noqa: PLC0415
-        return pd.read_parquet(self.path / "eval" / f"{name}.parquet")
+        filters = None if methods is None else [("method", "in", list(methods))]
+        return pd.read_parquet(self.path / "eval" / f"{name}.parquet", filters=filters)
+
+
+def run_at(path: Path) -> Run:
+    return Run(Path(path), json.loads((Path(path) / "fingerprint.json").read_text())["config"])
 
 
 def find_runs(root: Path, dataset: str, *, eval_split: str = "test", encoder: str | None = None,
@@ -64,8 +118,7 @@ def find_runs(root: Path, dataset: str, *, eval_split: str = "test", encoder: st
     """Evaluated runs of a dataset, by split and then in the order of ``tags``. At most one per (split, tag)."""
     found: dict[tuple[str, int], list[Run]] = {}
     for evaluated in sorted(Path(root).glob("*/*/eval/results.json")):
-        path = evaluated.parents[1]
-        run = Run(path, json.loads((path / "fingerprint.json").read_text())["config"])
+        run = run_at(evaluated.parents[1])
         if (run.config["dataset"], run.config["eval_split"], run.encoder) != (dataset, eval_split, encoder):
             continue
         if run.tag in tags and (splits is None or run.split in splits):
@@ -104,6 +157,12 @@ def result_records(runs: Iterable[Run]) -> Iterator[Record]:
         for key, by_method in run.results.items():
             for method, data in by_method.items():
                 yield Record(run, Cell.parse(key), method, data)
+
+
+def with_cell_columns(table):
+    """A table with a ``cell`` column, plus the ``protocol``, ``draw`` and ``n`` of the cell."""
+    cells = {key: Cell.parse(key) for key in table.cell.unique()}
+    return table.assign(**{f: table.cell.map({k: getattr(c, f) for k, c in cells.items()}) for f in ("protocol", "draw", "n")})
 
 
 def load_eval(run_dir: Path, layout: dict) -> tuple[list[CellResult], dict]:
