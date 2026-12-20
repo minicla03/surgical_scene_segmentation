@@ -1,0 +1,21 @@
+# Datasets of the INSID3 study, as the reports need them. A dataset listed here enters every table and figure.
+# title: name shown; splits: runs expected on the test set; baselines: folder under paths.BASELINES -> name shown;
+# baseline_units: repeated trainings behind a baseline; leave_out: class also reported without (too few test frames).
+cholec_seg8k:
+  title: CholecSeg8k
+  splits: [fold0, fold1, fold2, fold3]
+  baselines: {U-Net: U-Net, U-Mamba: U-Mamba, Mask2Former-R50-ADE20K: Mask2Former R50}
+  baseline_units: {n: 4, name: folds}
+  leave_out: null
+dsad:
+  title: DSAD
+  splits: [official]
+  baselines: {U-Net: U-Net, U-Mamba: U-Mamba, Mask2Former-SwinB-ADE20K: Mask2Former Swin-B}
+  baseline_units: {n: 3, name: seeds}
+  leave_out: small_intestine      # 4 test frames
+sarrarp50:
+  title: SAR-RARP50
+  splits: [official]
+  baselines: {U-Net: U-Net, U-Mamba: U-Mamba, Mask2Former-SwinB-ADE20K: Mask2Former Swin-B}
+  baseline_units: {n: 3, name: seeds}
+  leave_out: null

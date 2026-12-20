@@ -13,6 +13,7 @@ from hydra.utils import instantiate
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader, Subset
 
+from src.datasets.split_config import allows_no_validation, create_split_kwargs
 from src.engine.evaluation import check_split
 from src.metrics.metric_manager import MetricManager
 from src.utils.repro import seed_worker
@@ -21,57 +22,6 @@ from src.utils.repro import seed_worker
 # ----------------------------------------------------------------------
 # Split
 # ----------------------------------------------------------------------
-def split_kwargs(cfg: Any, fold_index: int | None = None) -> dict[str, Any]:
-    """Arguments of ``dataset.create_split`` for ``cfg.data.split``."""
-    split_cfg = cfg.data.split
-    kwargs: dict[str, Any] = {"strategy": split_cfg.strategy, "group_by": split_cfg.group_by}
-
-    if split_cfg.strategy == "percentage":
-        kwargs.update({
-            "train_ratio": split_cfg.train_ratio,
-            "val_ratio": split_cfg.val_ratio,
-            "test_ratio": split_cfg.test_ratio,
-            "seed": split_cfg.get("seed", cfg.experiment.seed),
-            "stratified": split_cfg.get("stratified", False),
-        })
-
-    elif split_cfg.strategy == "fixed":
-        kwargs["fixed"] = OmegaConf.to_container(split_cfg.fixed, resolve=True)
-
-    elif split_cfg.strategy == "kfold":
-        if fold_index is None:
-            fold_index = int(split_cfg.get("fold_index", 0))
-        kwargs.update({
-            "n_folds": split_cfg.get("n_folds", 4),
-            "fold_index": fold_index,
-            "test_ratio": split_cfg.get("test_ratio", 0.0),
-            # fixed split seed (NOT the training seed): all folds must share the same partition
-            "seed": split_cfg.get("seed", 42),
-            "balance": split_cfg.get("balance", True),
-            "n_restarts": split_cfg.get("n_restarts", 30),
-            "balance_min_pixel_pct": split_cfg.get("balance_min_pixel_pct", 1.0),
-            "pin_exempt_classes": _container(split_cfg.get("pin_exempt_classes")),
-            "inner_validation": _container(split_cfg.get("inner_validation")),
-        })
-
-    elif split_cfg.strategy == "official" and split_cfg.get("validation") is not None:
-        # official train / test without a validation (SAR-RARP50): carved out of train
-        kwargs["validation"] = OmegaConf.to_container(split_cfg.validation, resolve=True)
-
-    return kwargs
-
-
-def _container(value: Any) -> Any:
-    return OmegaConf.to_container(value, resolve=True) if OmegaConf.is_config(value) else value
-
-
-def allows_no_validation(cfg: Any) -> bool:
-    """A fixed split may declare ``validation: null`` (published protocol without validation)."""
-    split_cfg = cfg.data.split
-    fixed_cfg = (split_cfg.get("fixed") or {}) if split_cfg.strategy == "fixed" else {}
-    return "validation" in fixed_cfg and fixed_cfg["validation"] is None
-
-
 def create_splits(
     cfg: Any, dataset: Any, fold_index: int | None = None
 ) -> tuple[Subset | None, Subset | None, Subset | None]:
@@ -80,9 +30,10 @@ def create_splits(
     Fails before any GPU time is spent: every experiment needs a held-out test set, and the
     three sets must not share frames or groups (videos / surgeries).
     """
-    train, validation, test = dataset.create_split(**split_kwargs(cfg, fold_index))
+    train, validation, test = dataset.create_split(
+        **create_split_kwargs(cfg.data.split, cfg.experiment.seed, fold_index=fold_index))
     check_split(dataset, train, validation, test, group_by=cfg.data.split.group_by,
-                allow_no_validation=allows_no_validation(cfg))
+                allow_no_validation=allows_no_validation(cfg.data.split))
 
     # optional temporal subsampling of the TRAIN set only (val/test untouched)
     sub_cfg = cfg.data.get("train_subsampling", None)

@@ -1,0 +1,16 @@
+# Calibration of tau, s, alpha per encoder on the COCO-20i training split (insid3_calibrate.py, design doc 10.2).
+encoder: dinov3_l             # a name of src/insid3/encoders.py
+out_root: ${insid3_path:calibration}
+k: 3                          # class-disjoint folds
+per_fold: 1000                # episodes per fold, the same for every encoder
+seed: 0
+image_size: 1024
+grid: ext                     # src/insid3/calibration.py GRIDS; the grid itself is in the fingerprint
+chunk: 50                     # episodes per output file
+tag: ""
+select_only: false            # only redo the selection from the files on disk
+
+# Testing / pilot only
+limit: null                   # first K episodes
+check_official: 0             # compare the paper cell with predict_mask on the first K episodes
+stop_after: null              # simulate the walltime signal after K chunks
