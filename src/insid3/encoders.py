@@ -13,6 +13,8 @@ are the same for every encoder.
   The checkpoint names layer scales ``gamma_1`` / ``gamma_2``; they are renamed to ``ls1.gamma`` /
   ``ls2.gamma`` and loaded with ``strict=True``. (The authors' timm loader builds a model with 4
   register tokens and loads with ``strict=False``, leaving the registers random: not used here.)
+- ``surge_h``: SURGE-H (Stilz et al., arXiv 2609.31821), a ViT-H+/16 (SwiGLU) trained on surgical videos. The
+  options of its ``hubconf.py`` are those of SurgeNetXL, with 4 register tokens: same builder, ``strict=True``.
 - ``lemonfm_s3`` / ``lemonfm_s4``: LemonFM, a torchvision ConvNeXt-Large trained with DINO on
   LEMON. The checkpoint's ``teacher`` weights, ``backbone.`` prefix removed. Dense maps are the
   outputs of stage 3 (stride 16, 768 channels) and stage 4 (stride 32, 1536 channels) of
@@ -27,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import sys
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -41,7 +44,8 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 _VIT = {"s": dict(embed_dim=384, depth=12, num_heads=6),
         "b": dict(embed_dim=768, depth=12, num_heads=12),
-        "l": dict(embed_dim=1024, depth=24, num_heads=16)}
+        "l": dict(embed_dim=1024, depth=24, num_heads=16),
+        "h": dict(embed_dim=1280, depth=32, num_heads=20, ffn_ratio=6.0, ffn_layer="swiglu")}   # ViT-H+
 _META_HUB = {"s": "dinov3_vits16", "b": "dinov3_vitb16", "l": "dinov3_vitl16"}
 _META_FILE = {"s": "dinov3_vits16_pretrain_lvd1689m-08c60483.pth",
               "b": "dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth",
@@ -52,7 +56,7 @@ _META_FILE = {"s": "dinov3_vits16_pretrain_lvd1689m-08c60483.pth",
 class EncoderSpec:
     name: str
     family: str          # key of FAMILIES
-    size: str            # s | b | l (ViT) or the ConvNeXt stage (s3 | s4)
+    size: str            # s | b | l | h (ViT) or the ConvNeXt stage (s3 | s4)
     stride: int
     channels: int
     weights: Path
@@ -66,7 +70,11 @@ class EncoderSpec:
 
 # ------------------------------------------------------------------------------- state dicts
 def load_checkpoint(path: Path) -> dict:
-    """``torch.load`` with ``weights_only=True``; DINO checkpoints may also hold an ``argparse.Namespace``."""
+    """``.safetensors``, or ``torch.load`` with ``weights_only=True``; DINO checkpoints may also hold an
+    ``argparse.Namespace``."""
+    if Path(path).suffix == ".safetensors":
+        from safetensors.torch import load_file  # noqa: PLC0415
+        return load_file(path)
     import argparse  # noqa: PLC0415
     with torch.serialization.safe_globals([argparse.Namespace]):
         return torch.load(path, map_location="cpu", weights_only=True)
@@ -148,16 +156,17 @@ def _build_dinov3(spec: EncoderSpec) -> nn.Module:
     return torch.hub.load(str(paths.DINOV3_HUB), _META_HUB[spec.size], source="local", weights=str(spec.weights))
 
 
-def _build_surgenetxl(spec: EncoderSpec) -> nn.Module:
+def _build_surgical_vit(spec: EncoderSpec, registers: int) -> nn.Module:
+    """SurgeNetXL and SURGE: the DINOv3 architecture with the options of their training, not Meta's."""
     root = str(paths.DINOV3_HUB)
     if root not in sys.path:
         sys.path.insert(0, root)
     from dinov3.models.vision_transformer import DinoVisionTransformer  # noqa: PLC0415
     net = DinoVisionTransformer(
-        img_size=336, patch_size=16, in_chans=3, ffn_ratio=4.0, qkv_bias=True, proj_bias=True, ffn_bias=True,
-        layerscale_init=1.0e-5, norm_layer="layernorm", ffn_layer="mlp", n_storage_tokens=0, mask_k_bias=False,
+        img_size=336, patch_size=16, in_chans=3, qkv_bias=True, proj_bias=True, ffn_bias=True,
+        layerscale_init=1.0e-5, norm_layer="layernorm", n_storage_tokens=registers, mask_k_bias=False,
         pos_embed_rope_base=100.0, pos_embed_rope_normalize_coords="separate", pos_embed_rope_rescale_coords=None,
-        pos_embed_rope_dtype="bf16", **_VIT[spec.size])
+        pos_embed_rope_dtype="bf16", **{"ffn_ratio": 4.0, "ffn_layer": "mlp", **_VIT[spec.size]})
     net.load_state_dict(surgenetxl_state_dict(load_checkpoint(spec.weights)), strict=True)
     return net
 
@@ -181,7 +190,8 @@ class Family:
 
 FAMILIES = {
     "dinov3": Family(_build_dinov3, basis_mode=DINOV3_BASIS),
-    "surgenetxl": Family(_build_surgenetxl, optimistic_on=("cholec_seg8k", "dsad")),    # design doc 10.1
+    "surgenetxl": Family(partial(_build_surgical_vit, registers=0), optimistic_on=("cholec_seg8k", "dsad")),  # doc 10.4
+    "surge": Family(partial(_build_surgical_vit, registers=4), optimistic_on=("cholec_seg8k",)),              # doc 10.4
     "lemonfm": Family(_build_lemonfm, features=_convnext_features),
 }
 
@@ -195,7 +205,9 @@ def _specs() -> dict[str, EncoderSpec]:
         specs += [EncoderSpec(f"dinov3_{s}", "dinov3", s, 16, c, meta / _META_FILE[s], f"DINOv3-{s.upper()}"),
                   EncoderSpec(f"surgenetxl_{s}", "surgenetxl", s, 16, c,
                               xl / f"DINOv3_ViT{s}16_size336_SurgeNetXL.pth", f"SurgeNetXL-{s.upper()}")]
-    specs += [EncoderSpec("lemonfm_s3", "lemonfm", "s3", 16, 768, lemon, "LemonFM stage 3"),
+    specs += [EncoderSpec("surge_h", "surge", "h", 16, _VIT["h"]["embed_dim"],
+                          paths.ENCODER_WEIGHTS / "surge" / "surge_h.safetensors", "SURGE-H"),
+              EncoderSpec("lemonfm_s3", "lemonfm", "s3", 16, 768, lemon, "LemonFM stage 3"),
               EncoderSpec("lemonfm_s4", "lemonfm", "s4", 32, 1536, lemon, "LemonFM stage 4")]
     return {spec.name: spec for spec in specs}
 
@@ -222,7 +234,7 @@ def official_basis_mode(encoder: Encoder):
     The official code builds the basis in the constructor, on the hub model still in train mode (``.eval()``
     comes later). The Meta DINOv3 models then rescale the RoPE coordinates at random
     (``pos_embed_rope_rescale_coords=2``), so the basis depends on the torch seed and differs from the eval
-    one: the masks change (jobs 256760, 258505). Reproduced for DINOv3 only: SurgeNetXL has no coordinate
+    one: the masks change (jobs 256760, 258505). Reproduced for DINOv3 only: SurgeNetXL and SURGE have no coordinate
     augmentation, and the ConvNeXt of LemonFM would apply stochastic depth, which is not part of INSID3.
     Seed torch before building the encoder."""
     if basis_mode(encoder.spec) == DINOV3_BASIS:

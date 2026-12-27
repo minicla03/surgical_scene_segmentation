@@ -94,13 +94,14 @@ def check_encoder(name: str, images: torch.Tensor) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--encoders", nargs="+", default=list(E.ENCODERS), choices=list(E.ENCODERS))
     args = ap.parse_args()
     paths = sample_images()
     result = {"gpu": torch.cuda.get_device_name(0), "torch": torch.__version__}
     result["official_dinov3_l"], images = check_official(paths)
     print(json.dumps(result["official_dinov3_l"], indent=1), flush=True)
     result["encoders"] = {}
-    for name in E.ENCODERS:
+    for name in args.encoders:
         try:
             result["encoders"][name] = check_encoder(name, images)
         except Exception as exc:  # noqa: BLE001

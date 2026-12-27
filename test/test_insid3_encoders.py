@@ -11,9 +11,9 @@ from src.insid3.encoders import (ENCODERS, Encoder, EncoderSpec, debias, encode,
                                  official_basis_mode, positional_basis, surgenetxl_state_dict)
 
 
-def test_registry_has_the_seven_encoders_and_two_lemon_stages():
+def test_registry_has_every_encoder_and_two_lemon_stages():
     assert sorted(ENCODERS) == sorted([f"{f}_{s}" for f in ("dinov3", "surgenetxl") for s in "sbl"]
-                                      + ["lemonfm_s3", "lemonfm_s4"])
+                                      + ["lemonfm_s3", "lemonfm_s4", "surge_h"])
     assert ENCODERS["lemonfm_s3"].stride == 16 and ENCODERS["lemonfm_s4"].stride == 32
     assert {ENCODERS[f"dinov3_{s}"].channels for s in "sbl"} == {384, 768, 1024}
 
@@ -95,7 +95,23 @@ def test_surgenetxl_small_loads_strictly_on_cpu():
     assert out.shape == (1, 384, 4, 4)
 
 
-@pytest.mark.parametrize("family,train", [("dinov3", True), ("surgenetxl", False), ("lemonfm", False)])
+def test_surge_h_has_exactly_the_tensors_of_its_checkpoint():
+    """Names and shapes against the header of the weights, without allocating the model."""
+    from safetensors import safe_open
+    from src.insid3 import encoders as E
+    spec = ENCODERS["surge_h"]
+    if not spec.weights.exists():
+        pytest.skip("SURGE weights not available")
+    with safe_open(spec.weights, framework="pt") as f:
+        shapes = {k: tuple(f.get_slice(k).get_shape()) for k in f.keys()}
+        with pytest.MonkeyPatch.context() as mp, torch.device("meta"):
+            mp.setattr(E, "load_checkpoint", lambda path: {k: torch.empty(v) for k, v in shapes.items()})
+            net = E.FAMILIES[spec.family].build(spec)
+    assert {k: tuple(v.shape) for k, v in net.state_dict().items()} == shapes
+    assert net.n_storage_tokens == 4 and net.embed_dim == spec.channels
+
+
+@pytest.mark.parametrize("family,train", [("dinov3", True), ("surgenetxl", False), ("surge", False), ("lemonfm", False)])
 def test_official_basis_mode_is_train_only_for_dinov3_and_restores_eval(family, train):
     enc = Encoder(EncoderSpec("t", family, "s", 4, 8, weights=None), _Conv())
     assert not enc.net.training

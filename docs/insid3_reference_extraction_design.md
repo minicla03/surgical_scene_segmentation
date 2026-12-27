@@ -584,6 +584,7 @@ mIoU in %, mean over the 4 folds:
 | SurgeNetXL-L | 15.86 | 14.44 | 15.67 | 14.22 | 256650 |
 | LemonFM s3 | 11.53 | 11.52 | 11.53 | 11.52 | 256651 |
 | LemonFM s4 | 13.99 | 8.60 | 13.90 | 8.59 | 256652 |
+| SURGE-H | 27.46 | 26.00 | 26.97 | 25.63 | 286993 |
 
 - **Sanity check.** DINOv3-L with the paper cell and CRF gives 57.18; the paper reports 57.6 (Tab. 8). On the first 20
   episodes our masks are identical to the official `predict_mask`, with and without CRF (20/20, job 258734).
@@ -616,8 +617,9 @@ whether its selection used it.
 | DINOv3 S, B, L (LVD-1689M) | ViT/16 | Meta | Reference; scale axis |
 | SurgeNetXL-DINOv3 S, B, L | ViT/16, trained at 336 | HF `rlpddejong/SurgeNetXL_DINOv1-v3`, CC-BY-NC-4.0 | Same backbone family, surgical data (de Jong et al., MIDL 2026); recipe differs, see below |
 | LemonFM | torchvision ConvNeXt-L, DINO teacher | HF `visurg/LemonFM`, Apache-2.0 | Suggested by the supervisor; YouTube-only pretraining |
+| SURGE-H (added 2026-12-22) | ViT-H+/16, SwiGLU, 1280 channels, 4 registers | HF `CAMMA-public/SURGE` (revision 51337a2), CC-BY-NC-SA-4.0 | Suggested by the supervisor; DINOv3 recipe with high-resolution and Gram refinement on 30M surgical frames (Stilz et al., arXiv 2609.31821) |
 
-Seven encoders in total. DINOv3 and SurgeNetXL-DINOv3 form a 2 x 3 grid (pretraining x size).
+Seven encoders in the campaign of section 11, plus SURGE-H. DINOv3 and SurgeNetXL-DINOv3 form a 2 x 3 grid (pretraining x size).
 
 **The two DINOv3 families differ in more than the data** (checked 2026-12-07 on the ViT-S checkpoint and on
 `dinov3_configs/config_dinov3_vits.yaml` of the SurgeNetDINO repository):
@@ -639,6 +641,10 @@ high-norm outlier patches is added for this reason.
 `*_dinov3.lvd1689m` model, which has 4 register tokens, with `strict=False`: the registers stay randomly
 initialised. Do not reuse it.
 
+- **SURGE-H** uses the same DINOv3 class and the same options as SurgeNetXL (`hubconf.py` of the SURGE repository: no
+  RoPE rescaling, bf16 RoPE, LayerNorm, `mask_k_bias` off), plus 4 registers and the ViT-H+ size: one builder for
+  both families (`encoders._build_surgical_vit`), weights loaded as they are with `strict=True`. No coordinate
+  augmentation, so its positional basis does not depend on the train / eval mode.
 - **LemonFM dense features** come from `net.features`, not from the classifier head. Two levels are evaluated:
   the last stage (stride 32, 1536 channels) and stage 3 (stride 16, 768 channels, the same grid as ViT/16).
 - The official LemonFM loader must be rewritten, not copied: `nn` is not imported and the image is not normalised.
@@ -658,7 +664,12 @@ SurgeNetXL contains 76 of the 80 Cholec80 videos, which are the source of Cholec
 SAR-RARP50 is not in its list; the YouTube part cannot be ruled out but is unlikely. The overlap is unlabelled,
 but the encoder has seen the target images.
 
-- **SAR-RARP50:** clean comparison for every encoder.
+- **SAR-RARP50:** clean comparison for DINOv3, SurgeNetXL and LemonFM.
+- **SURGE-H:** the paper lists Cholec80, DSAD and SAR-RARP50 among its sources (Sec. 4.1) and states that the
+  validation and test videos of the public sources were removed, without naming them. CholecSeg8k has no official
+  split, so our test folds hold videos it may have seen: flagged optimistic. DSAD and SAR-RARP50 test sets are the
+  official ones and should be out, as declared by the authors, not verified; the SAR-RARP50 validation is carved from
+  the official train, so it may have been seen. The split into seen and unseen videos is still to do.
 - **CholecSeg8k, DSAD:** SurgeNetXL-DINOv3 results are reported with the flag "target images seen without labels
   during pretraining" and read as an optimistic bound.
 - **LemonFM:** YouTube-only pretraining, the clean surgical control on all three datasets (not checked video by
