@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # code and weights of others
 INSID3_ROOT = _path("INSID3_ROOT", "/homes/cmininno/tesi/INSID3")                 # official repository, never modified
+FORIS_ROOT = _path("FORIS_ROOT", "/homes/cmininno/tesi/FoRIS")                    # official repository, never modified
 DINOV3_HUB = _path("DINOV3_HUB", Path.home() / ".cache/torch/hub/facebookresearch_dinov3_main")
 ENCODER_WEIGHTS = _path("INSID3_ENCODER_WEIGHTS", "/work/tesi_cmininno/pretrained")
 
@@ -37,6 +38,9 @@ ANALYSIS = WORK / "analysis"
 BASELINES = WORK / "baselines"              # supervised baselines re-evaluated on the same test frames
 PIPELINE_TRACE = WORK / "pipeline_trace"
 FEATURE_SPACE = WORK / "feature_space"
+FORIS_RUNS = WORK / "foris/runs"            # FoRIS (src/foris), same format as RUNS
+FORIS_MANIFESTS = WORK / "foris/manifests"  # one folder per target video: random + INCISE references
+INCISE_MANIFESTS = WORK / "reference_selection/manifests_test"
 REPORTS = _path("INSID3_REPORTS", "/homes/cmininno/tesi/insid3_confronto")        # thesis tables and figures
 
 OmegaConf.register_new_resolver("insid3_path", lambda name: str(globals()[name.upper()]), replace=True)

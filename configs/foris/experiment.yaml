@@ -1,0 +1,13 @@
+# FoRIS runs (foris_experiment.py). Design: docs/foris/design.md. Override: python foris_experiment.py split=fold0 group=video18
+# FoRIS has no entry here: every parameter is the default of the official repository.
+dataset: cholec_seg8k
+split: fold0
+group: video18          # target video: INCISE chooses its references for one video
+eval_split: test
+manifest_dir: ${insid3_path:foris_manifests}
+out_root: ${insid3_path:foris_runs}
+seed: 0                 # as the official inference.py
+encode_batch: 8
+limit_targets: null     # first K targets by frame id (checks only)
+stop_after: null
+tag: ""
